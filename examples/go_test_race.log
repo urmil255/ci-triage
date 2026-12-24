@@ -1,0 +1,32 @@
+2026-12-20T16:20:03.0021004Z ##[group]Run actions/checkout@v4
+2026-12-20T16:20:03.0022100Z with:
+2026-12-20T16:20:03.0022461Z   repository: acme/queue
+2026-12-20T16:20:03.0022800Z ##[endgroup]
+2026-12-20T16:20:04.3310081Z HEAD is now at 0c7d5be Bump grpc to 1.71
+2026-12-20T16:20:04.5520034Z ##[group]Run actions/setup-go@v5
+2026-12-20T16:20:04.5520900Z with:
+2026-12-20T16:20:04.5521230Z   go-version: 1.24
+2026-12-20T16:20:04.5521561Z ##[endgroup]
+2026-12-20T16:20:06.1102297Z go version go1.24.4 linux/amd64
+2026-12-20T16:20:06.4410043Z ##[group]Run go test ./... -race -count=1
+2026-12-20T16:20:06.4410811Z go test ./... -race -count=1
+2026-12-20T16:20:06.4411190Z shell: /usr/bin/bash -e {0}
+2026-12-20T16:20:06.4411520Z ##[endgroup]
+2026-12-20T16:20:41.1180034Z ok  	github.com/acme/queue/api	1.912s
+2026-12-20T16:20:44.2020087Z === RUN   TestWorkerPool_DrainsQueue
+2026-12-20T16:20:44.2021102Z ==================
+2026-12-20T16:20:44.2021554Z WARNING: DATA RACE
+2026-12-20T16:20:44.2021990Z Write at 0x00c0001a2010 by goroutine 23:
+2026-12-20T16:20:44.2022412Z   github.com/acme/queue/pool.(*Pool).markDone()
+2026-12-20T16:20:44.2022830Z       /home/runner/work/queue/queue/pool/pool.go:71 +0x64
+2026-12-20T16:20:44.2023251Z Previous read at 0x00c0001a2010 by goroutine 9:
+2026-12-20T16:20:44.2023670Z   github.com/acme/queue/pool.(*Pool).Pending()
+2026-12-20T16:20:44.2024088Z       /home/runner/work/queue/queue/pool/pool.go:88 +0x3c
+2026-12-20T16:20:44.2024510Z ==================
+2026-12-20T16:20:46.2031101Z     pool_test.go:41: waiting for 50 jobs, got 49 after 2s
+2026-12-20T16:20:46.2031552Z     testing.go:1490: race detected during execution of test
+2026-12-20T16:20:46.2032003Z --- FAIL: TestWorkerPool_DrainsQueue (2.00s)
+2026-12-20T16:20:46.2032441Z FAIL
+2026-12-20T16:20:46.2032880Z FAIL	github.com/acme/queue/pool	2.418s
+2026-12-20T16:20:46.2033301Z FAIL
+2026-12-20T16:20:46.2511122Z ##[error]Process completed with exit code 1.

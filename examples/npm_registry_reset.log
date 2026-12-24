@@ -1,0 +1,23 @@
+2026-12-20T15:09:41.0021004Z ##[group]Run actions/checkout@v4
+2026-12-20T15:09:41.0022100Z with:
+2026-12-20T15:09:41.0022461Z   repository: acme/storefront
+2026-12-20T15:09:41.0022800Z ##[endgroup]
+2026-12-20T15:09:42.3310081Z HEAD is now at 91ab3d0 Add order history page
+2026-12-20T15:09:42.5520034Z ##[group]Run actions/setup-node@v4
+2026-12-20T15:09:42.5520900Z with:
+2026-12-20T15:09:42.5521230Z   node-version: 22
+2026-12-20T15:09:42.5521561Z   cache: npm
+2026-12-20T15:09:42.5521880Z ##[endgroup]
+2026-12-20T15:09:44.1102297Z Found in cache @ /opt/hostedtoolcache/node/22.12.0/x64
+2026-12-20T15:09:44.4410043Z ##[group]Run npm ci
+2026-12-20T15:09:44.4410811Z npm ci
+2026-12-20T15:09:44.4411190Z shell: /usr/bin/bash -e {0}
+2026-12-20T15:09:44.4411520Z ##[endgroup]
+2026-12-20T15:10:02.1180034Z npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory.
+2026-12-20T15:10:31.9920087Z npm error code ECONNRESET
+2026-12-20T15:10:31.9921102Z npm error errno ECONNRESET
+2026-12-20T15:10:31.9921554Z npm error network request to https://registry.npmjs.org/react-dom/-/react-dom-19.2.1.tgz failed, reason: socket hang up
+2026-12-20T15:10:31.9921990Z npm error network This is a problem related to network connectivity.
+2026-12-20T15:10:31.9922412Z npm error network In most cases you are behind a proxy or have bad network settings.
+2026-12-20T15:10:31.9922830Z npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-12-20T15_09_44_502Z-debug-0.log
+2026-12-20T15:10:32.0401122Z ##[error]Process completed with exit code 1.

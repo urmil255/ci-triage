@@ -1,0 +1,57 @@
+# Comments a verdict on the PR whenever the "CI" workflow fails.
+#
+# Runs on workflow_run, so it executes this file from the default branch with
+# a read-only checkout of the default branch: code from a PR (including forks)
+# is never run here. The only PR-controlled input is the log text, which the
+# prompt treats as untrusted and the comment renderer escapes.
+#
+# By default the model runs on the GitHub runner's CPU through an Ollama
+# service container (free, private, slow: expect a minute or two per job).
+# For a team setup, point the repo variable CI_TRIAGE_BASE_URL at your own
+# OpenAI-compatible server (vLLM, Ollama on a GPU box) and the pull step skips.
+
+name: CI triage
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+jobs:
+  triage:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      ollama:
+        image: ollama/ollama:latest
+        ports:
+          - 11434:11434
+    env:
+      CI_TRIAGE_MODEL: ${{ vars.CI_TRIAGE_MODEL || 'qwen3.5:4b' }}
+      CI_TRIAGE_BASE_URL: ${{ vars.CI_TRIAGE_BASE_URL || 'http://localhost:11434/v1' }}
+      CI_TRIAGE_TIMEOUT: "600"
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Pull the model into the Ollama service
+        if: startsWith(env.CI_TRIAGE_BASE_URL, 'http://localhost:11434')
+        run: |
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/version && break; sleep 2; done
+          curl -sf --max-time 900 http://localhost:11434/api/pull \
+            -d "{\"model\": \"${CI_TRIAGE_MODEL}\", \"name\": \"${CI_TRIAGE_MODEL}\", \"stream\": false}"
+      - name: Triage failed jobs and comment
+        run: >
+          ci-triage gh-comment
+          --repo "${{ github.repository }}"
+          --run-id "${{ github.event.workflow_run.id }}"
+          --max-jobs 3

@@ -1,0 +1,80 @@
+from ci_triage.logs import clean_lines, extract_failure, find_failing_test, first_error_line, redact
+
+
+def gh_log(lines):
+    return "\n".join(f"2026-12-20T10:00:{i % 60:02d}.0000000Z {line}" for i, line in enumerate(lines))
+
+
+def test_clean_lines_strips_timestamps_and_ansi():
+    raw = "\ufeff2026-12-20T10:00:00.1234567Z \x1b[31mFAILED\x1b[0m tests/a.py::test_x"
+    assert clean_lines(raw) == ["FAILED tests/a.py::test_x"]
+
+
+def test_extract_keeps_the_failure_and_drops_install_noise():
+    lines = (
+        ["##[group]Run npm ci", "npm ci", "##[endgroup]"]
+        + [f"added package number {i}" for i in range(500)]
+        + ["##[group]Run pytest -q", "pytest -q", "##[endgroup]"]
+        + [f"tests/test_{i}.py PASSED" for i in range(300)]
+        + [
+            "E       assert 25.0 == 22.5",
+            "tests/test_cart.py:42: AssertionError",
+            "FAILED tests/test_cart.py::test_total - assert 25.0 == 22.5",
+            "##[error]Process completed with exit code 1.",
+        ]
+    )
+    excerpt = extract_failure(gh_log(lines))
+    assert "AssertionError" in excerpt.text
+    assert "added package number 10" not in excerpt.text
+    assert "[error] Process completed" in excerpt.text
+    assert "##[endgroup]" not in excerpt.text
+    assert excerpt.step == "Run pytest -q"
+    assert excerpt.total_lines == len(lines)
+
+
+def test_extract_fits_the_budget():
+    lines = []
+    for block in range(60):
+        lines += [f"filler {block}-{i} " + "x" * 80 for i in range(40)]
+        lines.append(f"ERROR something broke in block {block}")
+    excerpt = extract_failure(gh_log(lines), max_chars=2000)
+    assert len(excerpt.text) <= 2000
+    assert excerpt.truncated
+    assert "block 59" in excerpt.text  # the end of the log survives
+
+
+def test_extract_handles_empty_log():
+    excerpt = extract_failure("")
+    assert excerpt.text == ""
+    assert excerpt.step == ""
+
+
+def test_find_failing_test_formats():
+    assert find_failing_test("FAILED tests/test_cart.py::test_total - assert 1 == 2") == "tests/test_cart.py::test_total"
+    assert find_failing_test("--- FAIL: TestWorkerPool_DrainsQueue (2.00s)") == "TestWorkerPool_DrainsQueue"
+    assert find_failing_test("CartTest > totalWithCoupon() FAILED") == "CartTest > totalWithCoupon()"
+    maven = "[ERROR] com.acme.CartTest.total -- Time elapsed: 0.02 s <<< FAILURE!"
+    assert find_failing_test(maven) == "com.acme.CartTest.total"
+    assert find_failing_test("  ● Console\n  ● Cart › applies coupon") == "Cart › applies coupon"
+    assert find_failing_test("nothing here") == ""
+
+
+def test_first_error_line_skips_generic_exit():
+    text = "[error] Process completed with exit code 1.\nE       assert 25.0 == 22.5"
+    assert first_error_line(text) == "E       assert 25.0 == 22.5"
+    assert first_error_line("[error] Process completed with exit code 2.") == "[error] Process completed with exit code 2."
+
+
+def test_redact_masks_tokens():
+    text = (
+        "push with ghp_" + "a" * 36 + "\n"
+        "Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456\n"
+        "DB password=hunter2 user=admin\n"
+        "aws AKIAABCDEFGHIJKLMNOP"
+    )
+    out = redact(text)
+    assert "ghp_" not in out
+    assert "abcdefghijklmnop" not in out
+    assert "hunter2" not in out and "password=[REDACTED]" in out
+    assert "AKIA" not in out
+    assert "user=admin" in out

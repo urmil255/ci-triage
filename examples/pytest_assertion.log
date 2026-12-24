@@ -1,0 +1,40 @@
+2026-12-20T14:02:11.1021542Z ##[group]Run actions/checkout@v4
+2026-12-20T14:02:11.1022811Z with:
+2026-12-20T14:02:11.1023110Z   repository: acme/shop
+2026-12-20T14:02:11.1023402Z   fetch-depth: 1
+2026-12-20T14:02:11.1023690Z ##[endgroup]
+2026-12-20T14:02:12.4410023Z Syncing repository: acme/shop
+2026-12-20T14:02:13.0120098Z HEAD is now at 4f2c9e1 Apply coupon before tax
+2026-12-20T14:02:13.2210093Z ##[group]Run actions/setup-python@v5
+2026-12-20T14:02:13.2211004Z with:
+2026-12-20T14:02:13.2211360Z   python-version: 3.12
+2026-12-20T14:02:13.2211720Z ##[endgroup]
+2026-12-20T14:02:14.0012287Z Successfully set up CPython (3.12.8)
+2026-12-20T14:02:14.1102341Z ##[group]Run pip install -e '.[dev]'
+2026-12-20T14:02:14.1103003Z pip install -e '.[dev]'
+2026-12-20T14:02:14.1103381Z shell: /usr/bin/bash -e {0}
+2026-12-20T14:02:14.1103700Z ##[endgroup]
+2026-12-20T14:02:18.6601234Z Collecting pytest>=8
+2026-12-20T14:02:19.2201988Z   Downloading pytest-8.3.4-py3-none-any.whl (343 kB)
+2026-12-20T14:02:22.8810021Z Successfully built shop
+2026-12-20T14:02:23.0010003Z Successfully installed iniconfig-2.0.0 packaging-24.2 pluggy-1.5.0 pytest-8.3.4 shop-0.4.0
+2026-12-20T14:02:23.4420011Z ##[group]Run pytest -q
+2026-12-20T14:02:23.4420812Z pytest -q
+2026-12-20T14:02:23.4421190Z shell: /usr/bin/bash -e {0}
+2026-12-20T14:02:23.4421501Z ##[endgroup]
+2026-12-20T14:02:26.1010043Z ........F.....                                                           [100%]
+2026-12-20T14:02:26.1012001Z =================================== FAILURES ===================================
+2026-12-20T14:02:26.1012431Z _________________________ test_cart_total_with_coupon __________________________
+2026-12-20T14:02:26.1012802Z
+2026-12-20T14:02:26.1013190Z     def test_cart_total_with_coupon():
+2026-12-20T14:02:26.1013561Z         cart = Cart(items=[Item("book", 20.00), Item("pen", 5.00)])
+2026-12-20T14:02:26.1013921Z         cart.apply_coupon("SAVE10")
+2026-12-20T14:02:26.1014288Z >       assert cart.total() == 22.50
+2026-12-20T14:02:26.1014650Z E       assert 25.0 == 22.5
+2026-12-20T14:02:26.1015012Z E        +  where 25.0 = <bound method Cart.total of Cart(items=2, coupon='SAVE10')>()
+2026-12-20T14:02:26.1015377Z
+2026-12-20T14:02:26.1015731Z tests/test_cart.py:42: AssertionError
+2026-12-20T14:02:26.1016100Z =========================== short test summary info ============================
+2026-12-20T14:02:26.1016466Z FAILED tests/test_cart.py::test_cart_total_with_coupon - assert 25.0 == 22.5
+2026-12-20T14:02:26.1016832Z 1 failed, 13 passed in 2.61s
+2026-12-20T14:02:26.1301442Z ##[error]Process completed with exit code 1.

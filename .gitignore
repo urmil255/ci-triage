@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# Raw logs are large and re-downloadable; dataset.jsonl (your labels) is worth committing.
+data/logs/
+*.jsonl.tmp
+
+# Per-job predictions are large; keep report.md and metrics.json for the README.
+reports/**/predictions.jsonl
+
+finetune/data/
+finetune/adapters/
+finetune/fused/
