@@ -1,4 +1,6 @@
-from ci_triage.collect import collect, silver_pairs, suggest_label
+import pytest
+
+from ci_triage.collect import collect, is_noise_job, silver_pairs, suggest_label
 from ci_triage.dataset import load_jsonl
 
 PYTEST_FAIL = "##[group]Run pytest\nE       assert 1 == 2\nFAILED tests/a.py::test_a\n##[error]Process completed with exit code 1."
@@ -75,3 +77,38 @@ def test_collect_writes_records_and_logs(tmp_path):
     assert again.records_added == 0
     assert len(load_jsonl(tmp_path / "dataset.jsonl")) == 4
     assert gh.log_calls - calls_before == 1  # only the job whose log is missing
+
+
+@pytest.mark.parametrize(
+    "name", ["CI passed", "Status Check - Keycloak CI", "Dependabot", "all-green", "All checks passed", "ci-success"]
+)
+def test_noise_jobs(name):
+    assert is_noise_job(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["test (3.12)", "build", "MyPy providers checks", "CI image checks / Static checks", "External links check", "Status API tests", ""],
+)
+def test_ordinary_jobs_are_not_noise(name):
+    assert not is_noise_job(name)
+
+
+def test_collect_skips_noise_jobs_without_downloading_logs(tmp_path):
+    gh = FakeGitHub()
+    gh.runs = [gh.runs[2]]
+    gh.jobs[(3, 1)] = [{"id": 31, "name": "test", "conclusion": "failure"},
+                       {"id": 33, "name": "CI passed", "conclusion": "failure"}]
+    stats = collect(gh, "acme/shop", tmp_path, unlabeled=5)
+    assert [r["job_id"] for r in load_jsonl(tmp_path / "dataset.jsonl")] == [31]
+    assert stats.skipped_noise == 1 and gh.log_calls == 1
+
+
+def test_collect_caps_unlabeled_failures_per_run_across_invocations(tmp_path):
+    gh = FakeGitHub()
+    gh.runs = [gh.runs[2]]
+    gh.jobs[(3, 1)] = [{"id": i, "name": f"test {i}", "conclusion": "failure"} for i in range(40, 45)]
+    gh.logs = {i: PYTEST_FAIL for i in range(40, 45)}
+    assert collect(gh, "acme/shop", tmp_path, unlabeled=9, max_per_run=2).records_added == 2
+    again = collect(gh, "acme/shop", tmp_path, unlabeled=9, max_per_run=2)
+    assert again.records_added == 0 and again.skipped_run_cap == 3

@@ -10,6 +10,8 @@ decision, but hand-check the eval split before trusting 3-class numbers.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -19,6 +21,19 @@ from .logs import extract_failure
 from .rules import classify_text, match_infra
 
 MAX_LOG_CHARS = 5_000_000
+
+# Jobs whose log can't explain a failure: gates that only report that another
+# job failed, and Dependabot's own update jobs.
+_NOISE_JOB = re.compile(
+    r"(?:dependabot"
+    r"|status[ _-]checks?(?:\s*[-:(].*)?"
+    r"|(?:ci|all|tests?|build)(?:[ _-](?:checks?|jobs?|tests?))?[ _-](?:passed|green|success(?:ful)?))",
+    re.I,
+)
+
+
+def is_noise_job(name: str) -> bool:
+    return bool(_NOISE_JOB.fullmatch(name.strip()))
 
 
 @dataclass
@@ -30,6 +45,8 @@ class CollectStats:
     failed_on_rerun: int = 0
     unlabeled: int = 0
     logs_missing: int = 0
+    skipped_noise: int = 0
+    skipped_run_cap: int = 0
 
 
 def silver_pairs(prev_jobs: list[dict], next_jobs: list[dict]) -> list[tuple[dict, str]]:
@@ -62,6 +79,7 @@ def collect(
     max_runs: int = 200,
     max_pages: int = 10,
     unlabeled: int = 0,
+    max_per_run: int = 3,
     eval_pct: int = 20,
     progress: Optional[Callable[[str], None]] = None,
 ) -> CollectStats:
@@ -70,12 +88,23 @@ def collect(
     dataset_path = out_dir / "dataset.jsonl"
     logs_rel = Path("logs") / repo.replace("/", "__")
     (out_dir / logs_rel).mkdir(parents=True, exist_ok=True)
-    seen = {record["id"] for record in load_jsonl(dataset_path)}
+    existing = load_jsonl(dataset_path)
+    seen = {record["id"] for record in existing}
+    # Jobs that fail together usually share a cause, so cap never-rerun failures per run.
+    unlabeled_per_run = Counter(
+        r["run_id"] for r in existing if r.get("repo") == repo and r.get("rerun_outcome") is None
+    )
     stats = CollectStats()
 
     def add(run: dict, attempt: int, job: dict, outcome: Optional[str]) -> None:
         record_id = f"{repo}#{job['id']}"
         if record_id in seen:
+            return
+        if is_noise_job(job.get("name") or ""):
+            stats.skipped_noise += 1
+            return
+        if outcome is None and unlabeled_per_run[run["id"]] >= max_per_run:
+            stats.skipped_run_cap += 1
             return
         log = gh.job_log(repo, job["id"])
         if log is None:  # logs expire (90 days by default)
@@ -116,6 +145,7 @@ def collect(
             stats.failed_on_rerun += 1
         else:
             stats.unlabeled += 1
+            unlabeled_per_run[run["id"]] += 1
         say(f"  + {job.get('name', '?')}  [{label} via {source}]")
 
     for page in range(1, max_pages + 1):

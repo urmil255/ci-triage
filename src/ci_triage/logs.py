@@ -15,6 +15,7 @@ _TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _GROUP = re.compile(r"^##\[group\](.*)$")
 _ENDGROUP = "##[endgroup]"
+_SCRIPT_LINE = "\x1b[36;1m"  # the runner echoes each step's script in this colour
 _GENERIC_EXIT = re.compile(r"Process completed with exit code \d+", re.I)
 
 ERROR_PATTERN = re.compile(
@@ -71,6 +72,27 @@ def clean_lines(raw: str) -> list[str]:
     return [_TIMESTAMP.sub("", _ANSI.sub("", line)).rstrip() for line in raw.splitlines()]
 
 
+def drop_script_echo(raw: str) -> str:
+    """Remove the script source GitHub prints at the top of every `run:` step.
+
+    It is code, not output: a line like `echo "::error::..."` there says nothing
+    about whether that branch ran. Only coloured lines inside a "Run" header are
+    dropped, so coloured output from the tools themselves is kept.
+    """
+    kept = []
+    in_header = False
+    for line in raw.splitlines():
+        body = _TIMESTAMP.sub("", line)
+        if body.startswith("##[group]Run "):
+            in_header = True
+        elif in_header and (body.startswith("shell: ") or body.startswith(_ENDGROUP)):
+            in_header = False
+        elif in_header and body.startswith(_SCRIPT_LINE):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def extract_failure(
     raw: str,
     *,
@@ -79,7 +101,8 @@ def extract_failure(
     max_chars: int = 12_000,
     max_anchors: int = 30,
 ) -> LogExcerpt:
-    lines = clean_lines(raw)
+    total_lines = len(raw.splitlines())
+    lines = clean_lines(drop_script_echo(raw))
     n = len(lines)
 
     steps: list[str] = []
@@ -111,7 +134,7 @@ def extract_failure(
         text=text,
         step=_failing_step(lines, steps, anchors),
         error_lines=error_lines,
-        total_lines=n,
+        total_lines=total_lines,
         truncated=truncated,
     )
 

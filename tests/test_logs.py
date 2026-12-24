@@ -1,4 +1,4 @@
-from ci_triage.logs import clean_lines, extract_failure, find_failing_test, first_error_line, redact
+from ci_triage.logs import clean_lines, drop_script_echo, extract_failure, find_failing_test, first_error_line, redact
 
 
 def gh_log(lines):
@@ -78,3 +78,24 @@ def test_redact_masks_tokens():
     assert "hunter2" not in out and "password=[REDACTED]" in out
     assert "AKIA" not in out
     assert "user=admin" in out
+
+
+def test_script_echo_is_not_mistaken_for_an_error():
+    lines = [
+        "##[group]Run ./check.sh",
+        '\x1b[36;1mif ! ./check.sh; then echo "::error::check failed"; exit 1; fi\x1b[0m',
+        "shell: /usr/bin/bash -e {0}",
+        "##[endgroup]",
+        "\x1b[36;1mERROR: coloured tool output\x1b[0m",
+        "##[error]Process completed with exit code 1.",
+    ]
+    excerpt = extract_failure(gh_log(lines))
+    assert "check failed" not in excerpt.text
+    assert first_error_line(excerpt.text) == "ERROR: coloured tool output"
+    assert excerpt.step == "Run ./check.sh"
+    assert excerpt.total_lines == len(lines)
+
+
+def test_drop_script_echo_keeps_colour_outside_run_headers():
+    raw = gh_log(["##[group]Fetching", "\x1b[36;1mERROR: real output\x1b[0m", "##[endgroup]"])
+    assert drop_script_echo(raw) == raw
