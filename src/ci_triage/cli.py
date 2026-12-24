@@ -36,7 +36,8 @@ def _add_model_args(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--model", help="model name (default: $CI_TRIAGE_MODEL or qwen3.5:9b)")
     group.add_argument("--api-key", help="API key (default: $CI_TRIAGE_API_KEY; local servers ignore it)")
     group.add_argument("--timeout", type=float, help="seconds per request (default 120)")
-    group.add_argument("--extra-body", help="JSON of extra request fields for your server, e.g. '{\"seed\": 7}'")
+    group.add_argument("--extra-body", help="JSON of extra request fields for your server, e.g. '{\"seed\": 7}'. "
+                       "Thinking is off by default; '{\"reasoning_effort\": \"low\"}' turns it on")
 
 
 def make_classifier(args: argparse.Namespace):
@@ -89,6 +90,8 @@ def cmd_triage(args: argparse.Namespace) -> int:
             "excerpt_chars": len(text),
             "classifier": classifier.name,
         }
+        if result.retry_reason:
+            out["retry_reason"] = result.retry_reason
         if not result.triage:
             out["error"] = result.error
         print(json.dumps(out, indent=2))
@@ -99,9 +102,12 @@ def cmd_triage(args: argparse.Namespace) -> int:
         print(f"Test:       {t.failing_test or '-'}")
         print(f"Summary:    {t.summary}")
         print(f"Next step:  {t.suggested_action}")
-        print(f"\nstep: {excerpt.step or '?'} · {result.latency_ms:,.0f} ms · {classifier.name}")
+        tries = f"{result.attempts} attempt{'s' if result.attempts != 1 else ''}"
+        print(f"\nstep: {excerpt.step or '?'} · {result.latency_ms:,.0f} ms · {tries} · {classifier.name}")
+        if result.retry_reason:
+            print(f"retried: {result.retry_reason}")
     else:
-        print(f"Could not classify: {result.error}", file=sys.stderr)
+        print(f"Could not classify after {result.attempts} attempt(s): {result.error}", file=sys.stderr)
     return 0 if result.triage else 1
 
 

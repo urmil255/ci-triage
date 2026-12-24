@@ -15,6 +15,7 @@ class TriageResult:
     attempts: int = 1
     raw: str = ""
     error: str = ""
+    retry_reason: str = ""  # why the previous attempt was rejected, if there was one
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
 

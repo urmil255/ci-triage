@@ -17,9 +17,9 @@ VALID = {
 }
 
 
-def reply(content, prompt_tokens=100, completion_tokens=20):
+def reply(content, prompt_tokens=100, completion_tokens=20, finish_reason="stop"):
     return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=finish_reason)],
         usage=SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens),
     )
 
@@ -123,3 +123,46 @@ def test_config_from_env(monkeypatch):
     assert config.base_url == "http://gpu-box:8000/v1"
     assert config.model == "override"
     assert config.extra_body == {"seed": 7}
+
+
+@pytest.mark.parametrize(
+    "extra_body, sent",
+    [
+        ({}, {"reasoning_effort": "none"}),
+        ({"seed": 7}, {"reasoning_effort": "none", "seed": 7}),
+        ({"reasoning_effort": "low"}, {"reasoning_effort": "low"}),
+        ({"reasoning_effort": None}, None),
+    ],
+)
+def test_thinking_is_off_unless_extra_body_overrides_it(extra_body, sent):
+    client = FakeClient([reply(json.dumps(VALID))])
+    LLMClassifier(LLMConfig(extra_body=extra_body), client=client).classify("log")
+    assert client.calls[0].get("extra_body") == sent
+
+
+def test_default_reasoning_effort_is_dropped_when_server_rejects_it():
+    client = FakeClient([bad_request("unknown field: reasoning_effort"), reply(json.dumps(VALID)), reply(json.dumps(VALID))])
+    classifier = LLMClassifier(LLMConfig(), client=client)
+    assert classifier.classify("log").ok and classifier.classify("log").ok
+    assert "extra_body" not in client.calls[1] and "extra_body" not in client.calls[2]
+    assert classifier.response_format_mode == "json_schema"
+
+
+def test_explicit_reasoning_effort_is_not_dropped():
+    client = FakeClient([bad_request("invalid reasoning_effort")])
+    result = LLMClassifier(LLMConfig(extra_body={"reasoning_effort": "low"}), client=client).classify("log")
+    assert not result.ok and "BadRequestError" in result.error
+
+
+def test_token_limit_is_reported():
+    client = FakeClient([reply("", finish_reason="length"), reply("", finish_reason="length")])
+    result = LLMClassifier(LLMConfig(), client=client).classify("log")
+    assert not result.ok
+    assert "600-token output limit" in result.error
+
+
+def test_retry_reason_survives_a_successful_retry():
+    client = FakeClient([reply("", finish_reason="length"), reply(json.dumps(VALID))])
+    result = LLMClassifier(LLMConfig(), client=client).classify("log")
+    assert result.ok and result.attempts == 2 and result.error == ""
+    assert "600-token output limit" in result.retry_reason

@@ -28,6 +28,10 @@ _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 # and remember the choice for the rest of the run.
 _FORMATS = ("json_schema", "json_object", "none")
 
+# Thinking models can spend all of max_tokens reasoning and return no answer,
+# so thinking is off unless extra_body sets reasoning_effort (null omits it).
+_DEFAULT_BODY = {"reasoning_effort": "none"}
+
 
 class ParseError(ValueError):
     pass
@@ -95,6 +99,7 @@ class LLMClassifier:
             )
         self.client = client
         self._format_index = 0
+        self._default_body = dict(_DEFAULT_BODY)
         self.model_name = config.model
         self.name = f"{config.model} @ {config.base_url}"
 
@@ -113,6 +118,12 @@ class LLMClassifier:
             return {"type": "json_object"}
         return None
 
+    def _extra_body(self) -> dict:
+        body = {**self._default_body, **self.config.extra_body}
+        if body.get("reasoning_effort", "") is None:
+            del body["reasoning_effort"]
+        return body
+
     def _create(self, messages: list[dict]):
         from openai import BadRequestError, UnprocessableEntityError
 
@@ -126,12 +137,18 @@ class LLMClassifier:
             response_format = self._response_format()
             if response_format:
                 kwargs["response_format"] = response_format
-            if self.config.extra_body:
-                kwargs["extra_body"] = self.config.extra_body
+            extra_body = self._extra_body()
+            if extra_body:
+                kwargs["extra_body"] = extra_body
             try:
                 return self.client.chat.completions.create(**kwargs)
             except (BadRequestError, UnprocessableEntityError) as exc:
                 message = str(exc).lower()
+                # Server doesn't know our default: drop it for the rest of the
+                # run. A value the user set explicitly is left to fail loudly.
+                if "reasoning" in message and self._default_body and "reasoning_effort" not in self.config.extra_body:
+                    self._default_body = {}
+                    continue
                 about_format = any(word in message for word in ("response_format", "json", "schema"))
                 if response_format is None or not about_format:
                     raise
@@ -140,12 +157,13 @@ class LLMClassifier:
     def classify(self, excerpt: str, *, repo: str = "", job: str = "", step: str = "") -> TriageResult:
         messages = build_messages(excerpt, repo=repo, job=job, step=step)
         start = time.perf_counter()
-        raw, error = "", ""
+        raw, error, retry_reason = "", "", ""
         prompt_tokens: Optional[int] = None
         completion_tokens: Optional[int] = None
         attempts = 0
 
         for attempts in range(1, self.config.max_attempts + 1):
+            retry_reason = error
             try:
                 response = self._create(messages)
             except Exception as exc:
@@ -161,14 +179,17 @@ class LLMClassifier:
                 prompt_tokens = (prompt_tokens or 0) + (getattr(usage, "prompt_tokens", 0) or 0)
                 completion_tokens = (completion_tokens or 0) + (getattr(usage, "completion_tokens", 0) or 0)
 
-            raw = response.choices[0].message.content or ""
+            choice = response.choices[0]
+            raw = choice.message.content or ""
             try:
                 triage = parse_triage(raw)
             except ParseError as exc:
                 error = str(exc)
+                if getattr(choice, "finish_reason", None) == "length":
+                    error = f"hit the {self.config.max_tokens}-token output limit before finishing the JSON ({exc})"
                 messages = messages + [
                     {"role": "assistant", "content": raw},
-                    {"role": "user", "content": f"That reply was not valid ({exc}). Reply with only the JSON object."},
+                    {"role": "user", "content": f"That reply was not valid ({error}). Reply with only the JSON object."},
                 ]
                 continue
             return TriageResult(
@@ -176,6 +197,7 @@ class LLMClassifier:
                 latency_ms=(time.perf_counter() - start) * 1000,
                 attempts=attempts,
                 raw=raw,
+                retry_reason=retry_reason,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
             )
@@ -186,6 +208,7 @@ class LLMClassifier:
             attempts=attempts,
             raw=raw,
             error=error,
+            retry_reason=retry_reason,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )

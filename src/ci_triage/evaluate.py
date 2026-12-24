@@ -39,6 +39,7 @@ def predict_record(record: dict, classifier, base_dir: str | Path) -> dict:
         "latency_ms": round(result.latency_ms, 1),
         "attempts": result.attempts,
         "error": result.error,
+        "retry_reason": result.retry_reason,
         "prompt_tokens": result.prompt_tokens,
         "completion_tokens": result.completion_tokens,
         "excerpt_chars": len(excerpt.text),
