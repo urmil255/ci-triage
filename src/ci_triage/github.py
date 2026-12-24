@@ -12,7 +12,14 @@ API_URL = "https://api.github.com"
 
 
 class GitHubError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status  # 0 when GitHub never answered
+
+    @property
+    def transient(self) -> bool:
+        """GitHub's side failed, so other requests may still work."""
+        return self.status == 0 or self.status >= 500
 
 
 class GitHub:
@@ -30,15 +37,22 @@ class GitHub:
         self.http = client or httpx.Client(base_url=API_URL, headers=headers, timeout=60.0, follow_redirects=True)
         self.pause = pause
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    def _request(self, method: str, path: str, *, tries: int = 3, **kwargs: Any) -> httpx.Response:
         response = None
         for attempt in range(3):
-            response = self.http.request(method, path, **kwargs)
+            try:
+                response = self.http.request(method, path, **kwargs)
+            except httpx.TransportError as exc:
+                # Only GETs: a write may have gone through before the connection dropped.
+                if method == "GET" and attempt < tries - 1:
+                    time.sleep(2**attempt)
+                    continue
+                raise GitHubError(f"{method} {path} -> {type(exc).__name__}: {exc}") from exc
             if response.status_code in (403, 429) and response.headers.get("x-ratelimit-remaining") == "0":
                 reset = int(response.headers.get("x-ratelimit-reset", "0"))
                 time.sleep(max(1, min(900, reset - int(time.time()) + 1)))
                 continue
-            if response.status_code >= 500 and attempt < 2:
+            if response.status_code >= 500 and attempt < tries - 1:
                 time.sleep(2**attempt)
                 continue
             break
@@ -49,7 +63,7 @@ class GitHub:
     def _json(self, method: str, path: str, **kwargs: Any) -> Any:
         response = self._request(method, path, **kwargs)
         if response.status_code >= 400:
-            raise GitHubError(f"{method} {path} -> {response.status_code}: {response.text[:300]}")
+            raise GitHubError(f"{method} {path} -> {response.status_code}: {response.text[:300]}", response.status_code)
         return response.json()
 
     def list_runs(self, repo: str, *, page: int = 1, per_page: int = 100, status: Optional[str] = None) -> list[dict]:
@@ -62,17 +76,28 @@ class GitHub:
         return self._json("GET", f"/repos/{repo}/actions/runs/{run_id}")
 
     def attempt_jobs(self, repo: str, run_id: int | str, attempt: int) -> list[dict]:
+        # On runs with very many jobs GitHub times out (502 after ~10 s) building
+        # a page of 100, every time, so don't retry that: ask for smaller pages.
+        try:
+            return self._attempt_jobs(repo, run_id, attempt, per_page=100, tries=1)
+        except GitHubError as exc:
+            if not exc.transient:
+                raise
+            return self._attempt_jobs(repo, run_id, attempt, per_page=30, tries=3)
+
+    def _attempt_jobs(self, repo: str, run_id: int | str, attempt: int, *, per_page: int, tries: int) -> list[dict]:
         jobs: list[dict] = []
         page = 1
         while True:
             data = self._json(
                 "GET",
                 f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
-                params={"per_page": 100, "page": page},
+                params={"per_page": per_page, "page": page},
+                tries=tries,
             )
             batch = data.get("jobs", [])
             jobs.extend(batch)
-            if len(batch) < 100:
+            if len(batch) < per_page:
                 return jobs
             page += 1
 
@@ -82,7 +107,7 @@ class GitHub:
         if response.status_code in (404, 410):
             return None
         if response.status_code >= 400:
-            raise GitHubError(f"job log {job_id} -> {response.status_code}: {response.text[:300]}")
+            raise GitHubError(f"job log {job_id} -> {response.status_code}: {response.text[:300]}", response.status_code)
         return response.text
 
     def prs_for_commit(self, repo: str, sha: str) -> list[int]:

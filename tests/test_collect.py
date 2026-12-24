@@ -2,6 +2,7 @@ import pytest
 
 from ci_triage.collect import collect, is_noise_job, silver_pairs, suggest_label
 from ci_triage.dataset import load_jsonl
+from ci_triage.github import GitHubError
 
 PYTEST_FAIL = "##[group]Run pytest\nE       assert 1 == 2\nFAILED tests/a.py::test_a\n##[error]Process completed with exit code 1."
 DISK_FULL = "##[group]Run docker build .\nERROR: failed to write: No space left on device\n##[error]Process completed with exit code 1."
@@ -112,3 +113,35 @@ def test_collect_caps_unlabeled_failures_per_run_across_invocations(tmp_path):
     assert collect(gh, "acme/shop", tmp_path, unlabeled=9, max_per_run=2).records_added == 2
     again = collect(gh, "acme/shop", tmp_path, unlabeled=9, max_per_run=2)
     assert again.records_added == 0 and again.skipped_run_cap == 3
+
+
+def _failing_jobs(gh, bad_runs, status):
+    original = gh.attempt_jobs
+
+    def attempt_jobs(repo, run_id, attempt):
+        if run_id in bad_runs:
+            raise GitHubError("boom", status)
+        return original(repo, run_id, attempt)
+
+    gh.attempt_jobs = attempt_jobs
+
+
+def test_collect_skips_a_run_github_cannot_serve(tmp_path):
+    gh = FakeGitHub()
+    _failing_jobs(gh, {1}, 502)
+    stats = collect(gh, "acme/shop", tmp_path, unlabeled=5)
+    assert {r["job_id"] for r in load_jsonl(tmp_path / "dataset.jsonl")} == {21, 31}
+    assert stats.github_errors == 1
+
+
+def test_collect_stops_on_auth_errors_and_outages(tmp_path):
+    gh = FakeGitHub()
+    _failing_jobs(gh, {1}, 401)
+    with pytest.raises(GitHubError):
+        collect(gh, "acme/shop", tmp_path)
+
+    gh = FakeGitHub()
+    gh.runs = [{"id": i, "run_attempt": 2} for i in range(100, 110)]
+    _failing_jobs(gh, set(range(100, 110)), 503)
+    with pytest.raises(GitHubError):
+        collect(gh, "acme/shop", tmp_path)

@@ -1,9 +1,10 @@
 import json
 
 import httpx
+import pytest
 
 from ci_triage.comment import MARKER, render_comment
-from ci_triage.github import GitHub
+from ci_triage.github import GitHub, GitHubError
 from ci_triage.result import TriageResult
 from ci_triage.schema import Triage
 
@@ -92,3 +93,35 @@ def test_comment_escapes_model_text():
     assert "<script>" not in body
     assert "timeout \\| in 'test_upload'" in body
     assert "⚠️ Not classified" in body
+
+
+def test_attempt_jobs_uses_smaller_pages_when_github_times_out():
+    sizes = []
+
+    def handler(request):
+        size, page = int(request.url.params["per_page"]), int(request.url.params["page"])
+        sizes.append(size)
+        if size == 100:
+            return httpx.Response(502, json={"message": "Server Error"})
+        return httpx.Response(200, json={"jobs": [{"id": i} for i in range(40)][(page - 1) * size : page * size]})
+
+    assert len(make_gh(handler).attempt_jobs("o/r", 1, 2)) == 40
+    assert sizes == [100, 30, 30]
+
+
+def test_network_errors_retry_reads_but_not_writes(monkeypatch):
+    monkeypatch.setattr("ci_triage.github.time.sleep", lambda _s: None)
+    calls = []
+
+    def handler(request):
+        calls.append(request.method)
+        raise httpx.ReadTimeout("slow", request=request)
+
+    gh = make_gh(handler)
+    with pytest.raises(GitHubError) as caught:
+        gh.get_run("o/r", 1)
+    assert caught.value.transient and calls == ["GET"] * 3
+    calls.clear()
+    with pytest.raises(GitHubError):
+        gh._json("POST", "/repos/o/r/issues/1/comments", json={})
+    assert calls == ["POST"]

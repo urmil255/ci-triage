@@ -17,10 +17,12 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .dataset import append_jsonl, load_jsonl, split_for
+from .github import GitHubError
 from .logs import extract_failure
 from .rules import classify_text, match_infra
 
 MAX_LOG_CHARS = 5_000_000
+MAX_CONSECUTIVE_ERRORS = 5  # GitHub is down, not just struggling with one run
 
 # Jobs whose log can't explain a failure: gates that only report that another
 # job failed, and Dependabot's own update jobs.
@@ -47,6 +49,7 @@ class CollectStats:
     logs_missing: int = 0
     skipped_noise: int = 0
     skipped_run_cap: int = 0
+    github_errors: int = 0
 
 
 def silver_pairs(prev_jobs: list[dict], next_jobs: list[dict]) -> list[tuple[dict, str]]:
@@ -148,24 +151,52 @@ def collect(
             unlabeled_per_run[run["id"]] += 1
         say(f"  + {job.get('name', '?')}  [{label} via {source}]")
 
+    def scan(run: dict) -> bool:
+        """Collect one run. Returns False if it needed no GitHub request."""
+        attempts = int(run.get("run_attempt") or 1)
+        if attempts >= 2 and stats.rerun_runs < max_runs:
+            stats.rerun_runs += 1
+            say(f"run {run['id']}: {attempts} attempts")
+            jobs = {k: gh.attempt_jobs(repo, run["id"], k) for k in range(1, attempts + 1)}
+            for k in range(1, attempts):
+                for job, outcome in silver_pairs(jobs[k], jobs[k + 1]):
+                    add(run, k, job, outcome)
+            return True
+        if attempts == 1 and run.get("conclusion") == "failure" and stats.unlabeled < unlabeled:
+            for job in gh.attempt_jobs(repo, run["id"], 1):
+                if job.get("conclusion") == "failure" and stats.unlabeled < unlabeled:
+                    add(run, 1, job, None)
+            return True
+        return False
+
+    consecutive_errors = 0
+
+    def skip(what: str, exc: GitHubError) -> None:
+        """Move past one failed item, unless every request would fail (bad token, outage)."""
+        nonlocal consecutive_errors
+        consecutive_errors += 1
+        if not exc.transient or consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+            raise exc
+        stats.github_errors += 1
+        say(f"  ! skipped {what}: {str(exc)[:160]}")
+
     for page in range(1, max_pages + 1):
-        runs = gh.list_runs(repo, page=page)
+        if page % 10 == 0:
+            say(f"page {page}/{max_pages}: {stats.records_added} logs saved so far")
+        try:
+            runs = gh.list_runs(repo, page=page)
+        except GitHubError as exc:
+            skip(f"page {page}", exc)
+            continue
         if not runs:
             break
         for run in runs:
             stats.runs_scanned += 1
-            attempts = int(run.get("run_attempt") or 1)
-            if attempts >= 2 and stats.rerun_runs < max_runs:
-                stats.rerun_runs += 1
-                say(f"run {run['id']}: {attempts} attempts")
-                jobs = {k: gh.attempt_jobs(repo, run["id"], k) for k in range(1, attempts + 1)}
-                for k in range(1, attempts):
-                    for job, outcome in silver_pairs(jobs[k], jobs[k + 1]):
-                        add(run, k, job, outcome)
-            elif attempts == 1 and run.get("conclusion") == "failure" and stats.unlabeled < unlabeled:
-                for job in gh.attempt_jobs(repo, run["id"], 1):
-                    if job.get("conclusion") == "failure" and stats.unlabeled < unlabeled:
-                        add(run, 1, job, None)
+            try:
+                if scan(run):
+                    consecutive_errors = 0
+            except GitHubError as exc:
+                skip(f"run {run['id']}", exc)
         if stats.rerun_runs >= max_runs and stats.unlabeled >= unlabeled:
             break
     return stats
