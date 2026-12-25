@@ -90,7 +90,7 @@ def test_collect_writes_records_and_logs(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["CI passed", "Status Check - Keycloak CI", "Dependabot", "all-green", "All checks passed", "ci-success", "all required jobs passed"]
+    "name", ["CI passed", "Status Check - Keycloak CI", "Dependabot", "all-green", "All checks passed", "ci-success", "all required jobs passed", "conclusion"]
 )
 def test_noise_jobs(name):
     assert is_noise_job(name)

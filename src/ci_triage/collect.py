@@ -27,7 +27,7 @@ MAX_CONSECUTIVE_ERRORS = 5  # GitHub is down, not just struggling with one run
 # Jobs whose log can't explain a failure: gates that only report that another
 # job failed, and Dependabot's own update jobs.
 _NOISE_JOB = re.compile(
-    r"(?:dependabot"
+    r"(?:dependabot|conclusion"
     r"|status[ _-]checks?(?:\s*[-:(].*)?"
     r"|(?:ci|all|tests?|build|required)(?:[ _-](?:required|checks?|jobs?|tests?)){0,2}"
     r"[ _-](?:passed|green|success(?:ful)?))",
