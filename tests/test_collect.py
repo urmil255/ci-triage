@@ -1,6 +1,6 @@
 import pytest
 
-from ci_triage.collect import collect, is_noise_job, silver_pairs, suggest_label
+from ci_triage.collect import collect, is_noise_job, rerun_outcomes, suggest_label
 from ci_triage.dataset import load_jsonl
 from ci_triage.github import GitHubError
 
@@ -42,12 +42,21 @@ class FakeGitHub:
         return self.logs.get(job_id)
 
 
-def test_silver_pairs_match_by_name():
-    prev = [{"name": "a", "conclusion": "failure"}, {"name": "b", "conclusion": "success"},
-            {"name": "c", "conclusion": "failure"}]
-    nxt = [{"name": "a", "conclusion": "success"}, {"name": "c", "conclusion": "cancelled"}]
-    pairs = silver_pairs(prev, nxt)
-    assert [(job["name"], outcome) for job, outcome in pairs] == [("a", "success")]
+def _jobs(**conclusions):
+    return [{"name": name, "conclusion": conclusion} for name, conclusion in conclusions.items()]
+
+
+def test_rerun_outcomes_match_by_name():
+    first = _jobs(a="failure", b="success", c="failure", d="failure")
+    second = _jobs(a="success", c="cancelled", d="failure")
+    assert [(n, job["name"], outcome) for n, job, outcome in rerun_outcomes([first, second])] == [
+        (1, "a", "success"), (1, "d", "failure")]
+
+
+def test_rerun_outcomes_use_every_later_attempt_and_keep_one_record_per_job():
+    attempts = [_jobs(a="failure"), _jobs(a="failure", b="failure"), _jobs(a="success", b="failure")]
+    assert [(n, job["name"], outcome) for n, job, outcome in rerun_outcomes(attempts)] == [
+        (1, "a", "success"), (2, "b", "failure")]
 
 
 def test_suggest_label():
@@ -81,7 +90,7 @@ def test_collect_writes_records_and_logs(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["CI passed", "Status Check - Keycloak CI", "Dependabot", "all-green", "All checks passed", "ci-success"]
+    "name", ["CI passed", "Status Check - Keycloak CI", "Dependabot", "all-green", "All checks passed", "ci-success", "all required jobs passed"]
 )
 def test_noise_jobs(name):
     assert is_noise_job(name)
@@ -145,3 +154,13 @@ def test_collect_stops_on_auth_errors_and_outages(tmp_path):
     _failing_jobs(gh, set(range(100, 110)), 503)
     with pytest.raises(GitHubError):
         collect(gh, "acme/shop", tmp_path)
+
+
+def test_collect_caps_rerun_failures_from_one_run(tmp_path):
+    gh = FakeGitHub()
+    gh.runs = [gh.runs[0]]
+    gh.jobs[(1, 1)] = [{"id": i, "name": f"image {i}", "conclusion": "failure"} for i in range(50, 60)]
+    gh.jobs[(1, 2)] = [{"id": i + 20, "name": f"image {i}", "conclusion": "success"} for i in range(50, 60)]
+    gh.logs = {i: DISK_FULL for i in range(50, 60)}
+    stats = collect(gh, "acme/shop", tmp_path)
+    assert stats.records_added == 3 and stats.skipped_run_cap == 7 and gh.log_calls == 3

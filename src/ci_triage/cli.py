@@ -371,7 +371,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-runs", type=int, default=200, help="rerun runs to collect (default 200)")
     p.add_argument("--max-pages", type=int, default=10, help="pages of 100 runs to scan (default 10)")
     p.add_argument("--unlabeled", type=int, default=0, help="also collect N failed jobs that were never rerun")
-    p.add_argument("--max-per-run", type=int, default=3, help="never-rerun failures to keep from one run (default 3)")
+    p.add_argument("--max-per-run", type=int, default=3, help="failed jobs to keep from one run (default 3)")
     p.add_argument("--eval-pct", type=int, default=20, help="share of runs held out for eval (default 20)")
     p.add_argument("--pause", type=float, default=0.1, help="seconds between API calls")
     p.add_argument("--token", help="GitHub token (default $GITHUB_TOKEN)")

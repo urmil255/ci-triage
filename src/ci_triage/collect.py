@@ -29,7 +29,8 @@ MAX_CONSECUTIVE_ERRORS = 5  # GitHub is down, not just struggling with one run
 _NOISE_JOB = re.compile(
     r"(?:dependabot"
     r"|status[ _-]checks?(?:\s*[-:(].*)?"
-    r"|(?:ci|all|tests?|build)(?:[ _-](?:checks?|jobs?|tests?))?[ _-](?:passed|green|success(?:ful)?))",
+    r"|(?:ci|all|tests?|build|required)(?:[ _-](?:required|checks?|jobs?|tests?)){0,2}"
+    r"[ _-](?:passed|green|success(?:ful)?))",
     re.I,
 )
 
@@ -52,17 +53,26 @@ class CollectStats:
     github_errors: int = 0
 
 
-def silver_pairs(prev_jobs: list[dict], next_jobs: list[dict]) -> list[tuple[dict, str]]:
-    """Failed jobs in one attempt, matched by name to the same job in the next attempt."""
-    later_by_name = {job.get("name"): job for job in next_jobs}
-    pairs = []
-    for job in prev_jobs:
-        if job.get("conclusion") != "failure":
-            continue
-        later = later_by_name.get(job.get("name"))
-        if later and later.get("conclusion") in ("success", "failure"):
-            pairs.append((job, later["conclusion"]))
-    return pairs
+def rerun_outcomes(attempts: list[list[dict]]) -> list[tuple[int, dict, str]]:
+    """One (attempt, job, outcome) per job that failed and was rerun on the same commit.
+
+    The outcome covers every later attempt, not just the next one: a job that
+    fails twice and then passes is nondeterministic, so it is a "success".
+    """
+    found = []
+    done: set[str] = set()
+    for number, jobs in enumerate(attempts, 1):
+        for job in jobs:
+            name = job.get("name")
+            if job.get("conclusion") != "failure" or name in done:
+                continue
+            done.add(name)
+            later = {j.get("conclusion") for jobs_after in attempts[number:] for j in jobs_after if j.get("name") == name}
+            if "success" in later:
+                found.append((number, job, "success"))
+            elif "failure" in later:
+                found.append((number, job, "failure"))
+    return found
 
 
 def suggest_label(rerun_outcome: Optional[str], excerpt_text: str) -> tuple[str, str]:
@@ -93,10 +103,9 @@ def collect(
     (out_dir / logs_rel).mkdir(parents=True, exist_ok=True)
     existing = load_jsonl(dataset_path)
     seen = {record["id"] for record in existing}
-    # Jobs that fail together usually share a cause, so cap never-rerun failures per run.
-    unlabeled_per_run = Counter(
-        r["run_id"] for r in existing if r.get("repo") == repo and r.get("rerun_outcome") is None
-    )
+    # Jobs that fail together usually share a cause (one outage can fail a whole
+    # build matrix), so cap how many come from one run.
+    per_run = Counter(r["run_id"] for r in existing if r.get("repo") == repo)
     stats = CollectStats()
 
     def add(run: dict, attempt: int, job: dict, outcome: Optional[str]) -> None:
@@ -106,7 +115,7 @@ def collect(
         if is_noise_job(job.get("name") or ""):
             stats.skipped_noise += 1
             return
-        if outcome is None and unlabeled_per_run[run["id"]] >= max_per_run:
+        if per_run[run["id"]] >= max_per_run:
             stats.skipped_run_cap += 1
             return
         log = gh.job_log(repo, job["id"])
@@ -141,6 +150,7 @@ def collect(
             ],
         )
         seen.add(record_id)
+        per_run[run["id"]] += 1
         stats.records_added += 1
         if outcome == "success":
             stats.passed_on_rerun += 1
@@ -148,7 +158,6 @@ def collect(
             stats.failed_on_rerun += 1
         else:
             stats.unlabeled += 1
-            unlabeled_per_run[run["id"]] += 1
         say(f"  + {job.get('name', '?')}  [{label} via {source}]")
 
     def scan(run: dict) -> bool:
@@ -157,10 +166,9 @@ def collect(
         if attempts >= 2 and stats.rerun_runs < max_runs:
             stats.rerun_runs += 1
             say(f"run {run['id']}: {attempts} attempts")
-            jobs = {k: gh.attempt_jobs(repo, run["id"], k) for k in range(1, attempts + 1)}
-            for k in range(1, attempts):
-                for job, outcome in silver_pairs(jobs[k], jobs[k + 1]):
-                    add(run, k, job, outcome)
+            jobs = [gh.attempt_jobs(repo, run["id"], k) for k in range(1, attempts + 1)]
+            for number, job, outcome in rerun_outcomes(jobs):
+                add(run, number, job, outcome)
             return True
         if attempts == 1 and run.get("conclusion") == "failure" and stats.unlabeled < unlabeled:
             for job in gh.attempt_jobs(repo, run["id"], 1):
