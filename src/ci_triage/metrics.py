@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Iterable, Optional, Sequence
 
 INVALID = "invalid"
@@ -12,13 +11,7 @@ def percentile(values: Iterable[Optional[float]], pct: float) -> Optional[float]
     data = sorted(v for v in values if v is not None)
     if not data:
         return None
-    if len(data) == 1:
-        return data[0]
-    k = (len(data) - 1) * pct / 100.0
-    lo, hi = math.floor(k), math.ceil(k)
-    if lo == hi:
-        return data[lo]
-    return data[lo] + (data[hi] - data[lo]) * (k - lo)
+    return data[min(int(len(data) * pct / 100), len(data) - 1)]
 
 
 def accuracy(golds: Sequence[str], preds: Sequence[Optional[str]]) -> float:
