@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import html
 
+from .context import recurring
+
 MARKER = "<!-- ci-triage -->"
 
 VERDICTS = {"flaky": "🔁 Flaky", "infra": "🛠️ Infra", "real": "❌ Real failure"}
@@ -68,6 +70,12 @@ def render_comment(items: list[dict], *, model: str, run_url: str = "", skipped:
                 "",
                 f"**Next step:** {_safe(triage.suggested_action)}",
             ]
+            what, hits = recurring(item.get("context"))
+            if hits:
+                lines.append(
+                    f"**Seen before:** the same {what} also failed in {len(hits)} of the last "
+                    f"{item['context'].runs_checked} failed runs checked on other branches."
+                )
             if triage.failing_test:
                 lines.append(f"**Failing test:** {_code(triage.failing_test, 160)}")
             lines += ["", "</details>", ""]

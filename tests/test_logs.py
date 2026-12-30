@@ -140,3 +140,16 @@ def test_failed_hook_reaches_the_excerpt():
     excerpt = extract_failure(raw)
     assert "Run mypy.........Failed" in excerpt.text
     assert excerpt.error_lines[0] == "Run mypy.........Failed"
+
+
+def test_expected_errors_in_passing_tests_do_not_hide_the_failure():
+    noise = []
+    for i in range(200):
+        noise += [f"2026-12-23 20:58:{i % 60:02d},992 ERROR [io.app.Handler] request {i} failed as the test expects", *["at x"] * 30]
+    raw = "\n".join(
+        [*noise[:3000], "[ERROR] org.x.FooTest.bar -- Time elapsed: 0.1 s <<< FAILURE!", "expected: <1> but was: <0>",
+         *noise[3000:], *["[INFO] done"] * 60]
+    )
+    excerpt = extract_failure(raw)
+    assert "org.x.FooTest.bar" in excerpt.text and "expected: <1> but was: <0>" in excerpt.text
+    assert len(excerpt.text) <= 12_000

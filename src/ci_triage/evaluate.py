@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+from .context import Context
 from .dataset import read_log
 from .logs import extract_failure, redact
 from .metrics import accuracy, binary_scores, confusion_matrix, macro_f1, per_class, percentile
@@ -26,6 +27,7 @@ def predict_record(record: dict, classifier, base_dir: str | Path) -> dict:
         repo=record.get("repo", ""),
         job=record.get("job_name", ""),
         step=excerpt.step,
+        context=Context.from_dict(record.get("context")),
     )
     triage = result.triage
     return {

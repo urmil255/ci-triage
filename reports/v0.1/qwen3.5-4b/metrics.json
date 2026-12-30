@@ -1,0 +1,68 @@
+{
+  "n": 121,
+  "n_labeled": 119,
+  "label_sources": [
+    "human"
+  ],
+  "valid_rate": 1.0,
+  "accuracy": 0.6722689075630253,
+  "macro_f1": 0.6524761683329457,
+  "per_class": {
+    "flaky": {
+      "precision": 0.5833333333333334,
+      "recall": 0.45161290322580644,
+      "f1": 0.509090909090909,
+      "support": 31,
+      "predicted": 24
+    },
+    "real": {
+      "precision": 0.5942028985507246,
+      "recall": 0.8913043478260869,
+      "f1": 0.7130434782608696,
+      "support": 46,
+      "predicted": 69
+    },
+    "infra": {
+      "precision": 0.9615384615384616,
+      "recall": 0.5952380952380952,
+      "f1": 0.7352941176470588,
+      "support": 42,
+      "predicted": 26
+    }
+  },
+  "confusion": {
+    "flaky": {
+      "flaky": 14,
+      "real": 16,
+      "infra": 1,
+      "invalid": 0
+    },
+    "real": {
+      "flaky": 5,
+      "real": 41,
+      "infra": 0,
+      "invalid": 0
+    },
+    "infra": {
+      "flaky": 5,
+      "real": 12,
+      "infra": 25,
+      "invalid": 0
+    }
+  },
+  "retry_decision": {
+    "n": 55,
+    "accuracy": 0.6727272727272727,
+    "precision": 0.9354838709677419,
+    "recall": 0.6444444444444445,
+    "positives": 45
+  },
+  "latency_ms": {
+    "p50": 11749.6,
+    "p95": 17387.7,
+    "mean": 12009.966115702478
+  },
+  "avg_prompt_tokens": 2655.181818181818,
+  "avg_completion_tokens": 124.92561983471074,
+  "cost_per_1k_jobs_usd": null
+}

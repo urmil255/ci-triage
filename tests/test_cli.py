@@ -81,6 +81,7 @@ class FakeRunGitHub:
 
     def get_run(self, repo, run_id):
         return {"run_attempt": 2, "head_sha": "abc", "html_url": "https://github.com/o/r/actions/runs/9",
+                "workflow_id": 7, "created_at": "2026-01-02T00:00:00Z",
                 "pull_requests": [{"number": 42}]}
 
     def attempt_jobs(self, repo, run_id, attempt):
@@ -92,6 +93,15 @@ class FakeRunGitHub:
     def job_log(self, repo, job_id):
         name = {1: "pytest_assertion.log", 3: "npm_registry_reset.log"}[job_id]
         return (EXAMPLES / name).read_text()
+
+    def pr_base(self, repo, run):
+        return "main"
+
+    def compare_files(self, repo, base, head):
+        return ["src/cart.py"]
+
+    def failed_runs_before(self, repo, workflow_id, created_at):
+        return []
 
     def upsert_comment(self, repo, number, body, marker):
         FakeRunGitHub.posted.append((number, body))
@@ -119,3 +129,25 @@ def test_eval_with_no_matching_records(tmp_path, capsys):
     path = tmp_path / "empty.jsonl"
     write_jsonl(path, [])
     assert main(["eval", str(path), "--backend", "rules", "--out", str(tmp_path / "x")]) == 2
+
+
+def test_context_command_resumes_and_feeds_eval(monkeypatch, tmp_path):
+    import ci_triage.github
+
+    class Fake(FakeRunGitHub):
+        def get_job(self, repo, job_id):
+            return {"id": job_id, "name": "test (3.12)", "completed_at": "2026-01-02T00:10:00Z"}
+
+    monkeypatch.setattr(ci_triage.github, "GitHub", Fake)
+    dataset, out = tmp_path / "d.jsonl", tmp_path / "context.jsonl"
+    log = (EXAMPLES / "pytest_assertion.log").read_text()
+    write_jsonl(dataset, [
+        {"id": f"o/r#{i}", "repo": "o/r", "run_id": 9, "job_id": i, "split": "eval", "log": log,
+         "label": "real", "label_source": "human"} for i in (1, 2)
+    ])
+    write_jsonl(out, [{"id": "o/r#1", "context": None}])
+    assert main(["context", str(dataset), "--out", str(out)]) == 0
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [r["id"] for r in rows] == ["o/r#1", "o/r#2"]
+    assert rows[1]["context"]["changed_files"] == ["src/cart.py"]
+    assert main(["eval", str(dataset), "--backend", "rules", "--context", str(out), "--out", str(tmp_path / "r")]) == 0

@@ -3,6 +3,7 @@
   triage      classify one log file
   collect     build a dataset from a public repo's Actions history
   label       hand-label records in the terminal
+  context     look up test history and changed files for a dataset
   eval        score a classifier on the dataset
   export-sft  write MLX / chat-format fine-tuning data
   gh-comment  triage a workflow run and comment on its PR (used by the Action)
@@ -186,6 +187,39 @@ def cmd_label(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- eval
 
 
+def cmd_context(args: argparse.Namespace) -> int:
+    """Append one line per record, so an interrupted run picks up where it stopped."""
+    from .context import build_context
+    from .dataset import append_jsonl
+    from .github import GitHub, GitHubError
+
+    path = Path(args.dataset)
+    done = {row["id"] for row in load_jsonl(args.out)}
+    records = [
+        r for r in load_jsonl(path) if r["id"] not in done and (args.split == "all" or r.get("split") == args.split)
+    ]
+    gh = GitHub(args.token)
+    for number, record in enumerate(records, 1):
+        try:
+            run = gh.get_run(record["repo"], record["run_id"])
+            job = gh.get_job(record["repo"], record["job_id"])
+        except GitHubError as exc:
+            if exc.status in (401, 403, 429) or exc.transient:
+                print(f"Stopped: {exc}\nRun the same command again to continue.", file=sys.stderr)
+                return 2
+            row = {"id": record["id"], "context": None, "error": str(exc)[:200]}  # deleted or expired run
+        else:
+            context = build_context(gh, record["repo"], run, job, read_log(record, path.parent))
+            row = {"id": record["id"], "context": context.to_dict()}
+        append_jsonl(args.out, [row])
+        print(f"{number}/{len(records)} {record['id']}", file=sys.stderr)
+    return 0
+
+
+def _contexts(path: str | None) -> dict[str, dict]:
+    return {row["id"]: row.get("context") for row in load_jsonl(path)} if path else {}
+
+
 def _select(records: list[dict], split: str, sources: set[str]) -> list[dict]:
     selected = []
     for r in records:
@@ -204,6 +238,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
     path = Path(args.dataset)
     sources = {s.strip() for s in args.label_sources.split(",") if s.strip()}
     records = _select(load_jsonl(path), args.split, sources)
+    contexts = _contexts(args.context)
+    records = [{**r, "context": contexts.get(r["id"])} for r in records]
     if args.limit:
         records = records[: args.limit]
     if not records:
@@ -252,9 +288,11 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
 
 def cmd_export_sft(args: argparse.Namespace) -> int:
+    from .context import Context, render_context
     from .prompts import build_messages
 
     path = Path(args.dataset)
+    contexts = _contexts(args.context)
     sources = {s.strip() for s in args.label_sources.split(",") if s.strip()}
     teacher = {p["id"]: p for p in load_jsonl(args.teacher)}
     rows, missing, disagreed = [], 0, 0
@@ -276,8 +314,13 @@ def cmd_export_sft(args: argparse.Namespace) -> int:
             continue
         target = Triage.model_validate({**verdict, "category": record["label"]}).ordered_dict()
         excerpt = extract_failure(read_log(record, path.parent))
+        text = redact(excerpt.text)
         messages = build_messages(
-            redact(excerpt.text), repo=record.get("repo", ""), job=record.get("job_name", ""), step=excerpt.step
+            text,
+            repo=record.get("repo", ""),
+            job=record.get("job_name", ""),
+            step=excerpt.step,
+            context=render_context(Context.from_dict(contexts.get(record["id"])), text),
         )
         messages.append({"role": "assistant", "content": json.dumps(target, ensure_ascii=False)})
         rows.append({"messages": messages})
@@ -301,6 +344,7 @@ def cmd_export_sft(args: argparse.Namespace) -> int:
 
 def cmd_gh_comment(args: argparse.Namespace) -> int:
     from .comment import MARKER, render_comment
+    from .context import build_context
     from .github import GitHub
 
     gh = GitHub(args.token)
@@ -316,13 +360,16 @@ def cmd_gh_comment(args: argparse.Namespace) -> int:
             continue
         excerpt = extract_failure(log)
         try:
-            result = classifier.classify(redact(excerpt.text), repo=args.repo, job=job.get("name", ""), step=excerpt.step)
+            context = None if args.no_context else build_context(gh, args.repo, run, job, log)
+            result = classifier.classify(
+                redact(excerpt.text), repo=args.repo, job=job.get("name", ""), step=excerpt.step, context=context
+            )
         except Exception as exc:
             if _is_connection_error(exc):
                 print(CONNECTION_HINT.format(where=classifier.name), file=sys.stderr)
                 return 2
             raise
-        items.append({"job_name": job.get("name", ""), "job_url": job.get("html_url", ""), "result": result})
+        items.append({"job_name": job.get("name", ""), "job_url": job.get("html_url", ""), "result": result, "context": context})
 
     body = render_comment(
         items,
@@ -383,11 +430,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show-chars", type=int, default=4000, help="excerpt characters to show")
     p.set_defaults(func=cmd_label)
 
+    p = sub.add_parser("context", help="look up test history and changed files for a dataset")
+    p.add_argument("dataset", help="path to dataset.jsonl")
+    p.add_argument("--out", required=True, help="JSONL to append to, for eval --context")
+    p.add_argument("--split", default="eval", help="which split to look up, or all (default eval)")
+    p.add_argument("--token", help="GitHub token (default: $GITHUB_TOKEN or $GH_TOKEN)")
+    p.set_defaults(func=cmd_context)
+
     p = sub.add_parser("eval", help="score a classifier on the dataset")
     p.add_argument("dataset", help="path to dataset.jsonl")
     p.add_argument("--out", required=True, help="folder for predictions.jsonl, metrics.json and report.md")
     p.add_argument("--split", default="eval", choices=["eval", "train", "all"], help="default eval")
     p.add_argument("--label-sources", default="human", help="label sources for 3-class scores (default human)")
+    p.add_argument("--context", help="JSONL of GitHub facts per record (id, context); leave out to use the log alone")
     p.add_argument("--limit", type=int, help="only the first N records")
     p.add_argument("--concurrency", type=int, default=1, help="parallel requests (useful for remote servers)")
     p.add_argument("--price-in", type=float, help="USD per 1M input tokens, to estimate cost")
@@ -401,6 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default="finetune/data", help="output folder (default finetune/data)")
     p.add_argument("--split", default="train", choices=["eval", "train", "all"], help="default train")
     p.add_argument("--label-sources", default="human,rerun", help="which labels to train on (default human,rerun)")
+    p.add_argument("--context", help="the same --context file the teacher run used, so both see the same prompt")
     p.add_argument("--valid-frac", type=float, default=0.1, help="share held out for validation loss")
     p.add_argument("--keep-disagreements", action="store_true", help="keep examples where teacher and label differ")
     p.add_argument("--seed", type=int, default=13)
@@ -411,6 +467,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-id", required=True, help="workflow run id")
     p.add_argument("--max-jobs", type=int, default=5, help="triage at most N failed jobs (default 5)")
     p.add_argument("--dry-run", action="store_true", help="print the comment instead of posting it")
+    p.add_argument("--no-context", action="store_true", help="skip the history and changed-file lookups")
     p.add_argument("--token", help="GitHub token (default $GITHUB_TOKEN)")
     _add_model_args(p)
     p.set_defaults(func=cmd_gh_comment)

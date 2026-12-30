@@ -1,7 +1,7 @@
 # ci-triage
 
 **Is this CI failure a flaky test, a broken CI environment, or a real bug?**
-ci-triage reads the failed job's log and answers in seconds (typically 12 s with the 4B model on
+ci-triage reads the failed job's log and answers in seconds (typically 11 s with the 4B model on
 a MacBook Air), using a small open-weight model that runs on your own hardware. Logs and code never leave.
 
 ```
@@ -14,8 +14,8 @@ Next step:  Review the implementation of the `apply_coupon` method and `total` c
 ```
 <sub>Real output from `qwen3.5:9b` on a synthetic example log.</sub>
 
-**Result so far:** on 119 labeled failures from five public repos, a local 9B model picks the
-right cause 72% of the time and a 4B model 67%, against 50% for a regex baseline.
+**Result so far:** on 119 labeled failures from five public repos, a local 4B model picks the
+right cause 84% of the time, up from 67% in the first version and against 52% for a regex baseline.
 [Full results and limits](#results).
 
 ## The problem
@@ -39,6 +39,8 @@ simple: **retry automatically, or send it to the author?**
 ```mermaid
 flowchart LR
   A[Failed CI job] --> B[GitHub API<br/>job log]
+  A --> H[GitHub API<br/>changed files,<br/>test history]
+  H --> D
   B --> C[Excerpt builder<br/>error windows + tail,<br/>secrets masked]
   C --> D[Open-weight model<br/>Ollama · MLX · vLLM<br/>JSON-schema output]
   D --> E{Verdict}
@@ -48,7 +50,12 @@ flowchart LR
 
 - **Excerpt builder** (`logs.py`): strips timestamps and ANSI codes, keeps about
   12 lines around each error line plus the tail, and fits everything into a
-  12,000-character budget so an 8B-class model can read it.
+  12,000-character budget so an 8B-class model can read it. When a log has too many errors,
+  failures reported by the build or test tool win over errors that running apps log.
+- **GitHub facts** (`context.py`): the files the PR changed, and whether the same test or error
+  failed on other branches before this run.
+- **Advice check** (`advice.py`): plain code that replaces advice naming a file found in neither
+  the log nor the change, or blaming only a test file the PR didn't touch.
 - **Classifier** (`llm.py`): one code path for any OpenAI-compatible server, using
   JSON-schema constrained output with automatic fallback, one repair retry, and
   token and latency accounting. Schema fields are ordered so the model writes the
@@ -105,8 +112,9 @@ Choose repos that use the stack you want to show (Python, Node, Go, Java).
 
 ```bash
 ci-triage eval data/dataset.jsonl --backend rules          --out reports/rules
-ci-triage eval data/dataset.jsonl --model qwen3.5:4b       --out reports/qwen3.5-4b
-ci-triage eval data/dataset.jsonl --model qwen3.5:9b       --out reports/qwen3.5-9b
+# data/context.jsonl is included; for your own data: ci-triage context data/dataset.jsonl --out data/context.jsonl
+ci-triage eval data/dataset.jsonl --context data/context.jsonl --model qwen3.5:4b --out reports/qwen3.5-4b
+ci-triage eval data/dataset.jsonl --context data/context.jsonl --model qwen3.5:9b --out reports/qwen3.5-9b
 # optional hosted baseline (public OSS logs only); any OpenAI-compatible API
 CI_TRIAGE_API_KEY=... ci-triage eval data/dataset.jsonl --base-url <url> --model <name> \
   --concurrency 4 --price-in <usd-per-1M> --price-out <usd-per-1M> --out reports/hosted
@@ -128,31 +136,48 @@ Measured in December 2026 on a MacBook Air (M5, 16 GB) with Ollama 0.40.25, no f
 | Setup | 3-class acc. | Macro-F1 | Retry acc. | Retry precision | Retry recall | Valid JSON | p50 / p95 |
 |---|---|---|---|---|---|---|---|
 | always "rerun" | – | – | **81.8%** | 81.8% | 100% | – | – |
-| regex baseline | 49.6% | 40.9% | 36.4% | 85.7% | 26.7% | 100% | 1 / 2 ms |
-| qwen3.5:4b | 67.2% | 65.2% | 67.3% | **93.5%** | 64.4% | 100% | 11.8 / 17.4 s |
-| qwen3.5:9b | **72.3%** | **66.3%** | 65.5% | 90.6% | 64.4% | 100% | 20.3 / 36.7 s* |
+| regex baseline | 52.1% | 45.7% | 43.6% | **88.9%** | 35.6% | 100% | 1 / 2 ms |
+| qwen3.5:4b | **84.0%** | **82.6%** | 72.7% | 87.5% | 77.8% | 100% | 10.8 / 17.1 s |
+| qwen3.5:9b | 82.4% | 80.3% | 72.7% | 84.1% | 82.2% | 100% | 19.9 / 34.8 s |
 
 <sub>3-class scores: 119 labeled failures. Retry scores: 55 failures that were rerun on the same commit.
-*The Mac was short on memory during the 9B run, so its latency is probably overstated.</sub>
+Measured on battery power.</sub>
 
 How many of each class were found (recall):
 
 | Class | Logs | Regex | 4B | 9B |
 |---|---|---|---|---|
-| real | 46 | 100% | 89.1% | 89.1% |
-| infra | 42 | 11.9% | 59.5% | 88.1% |
-| flaky | 31 | 25.8% | 45.2% | 25.8% |
+| real | 46 | 97.8% | 97.8% | 93.5% |
+| infra | 42 | 11.9% | 85.7% | 88.1% |
+| flaky | 31 | 38.7% | 61.3% | 58.1% |
+
+What changed since the first version, on the same 119 logs:
+
+| | v0.1 | v0.2 | Fixed / broken | Sign test |
+|---|---|---|---|---|
+| qwen3.5:4b | 67.2% | **84.0%** | 23 / 3 | p < 0.001 |
+| qwen3.5:9b | 72.3% | **82.4%** | 17 / 5 | p = 0.017 |
 
 What this shows:
 
-- Both models clearly beat the regex baseline on finding the cause.
-- **9B is not proven better than 4B.** It leads by 6 logs out of 119, which could be chance
-  (sign test p = 0.31).
-- **Flaky is the weak spot.** 9B called 20 of 31 flaky failures "real".
+- **Better input beat a bigger model.** The gain came from the excerpt builder and clearer
+  instructions, tuned together, so their separate shares aren't known.
+- **4B is enough here.** It matches 9B (3 vs 5 logs, p = 0.73) in about half the time.
+- **Test history and changed files did not raise accuracy.** 4B scored 84.9% without them and 84.0% with
+  them, a difference of one log. Only 9 of the 139 eval logs had a failure seen on two or more other
+  branches, and for 48 no older log was available. They stay because changed files let the
+  advice name the right source file.
+- **Flaky is still the weak spot.** 4B called 11 of 31 flaky failures "real".
 - **Neither model beats always rerunning on retry accuracy.** People mostly rerun jobs they
-  expect to pass, and 45 of the 55 did. The models' reruns are more often worth it, but they
-  miss about a third of the reruns that would have passed.
+  expect to pass, and 45 of the 55 did. 4B's retry precision also fell from 93.5% to 87.5%
+  as it caught more of the reruns that pass (64.4% to 77.8%).
 - **The confidence value is not useful yet.** Most wrong answers came with 0.95.
+
+**Read the v0.2 scores with care.** v0.1's mistakes on this eval set had been seen before v0.2 was designed,
+so these scores may be a little optimistic. v0.2 was tuned on a separate practice set
+(`data/dev.jsonl`, 71 logs labeled by an AI assistant and not reviewed by a person), then
+run once on the eval set. A fresh set of logs would be stronger evidence.
+Reports for both versions are in [reports/](reports/).
 
 How the eval set was made:
 
@@ -162,8 +187,8 @@ How the eval set was made:
 - 20 of the 159 logs reviewed were too unclear to label and are left out of the 3-class scores,
   so real-world accuracy may be lower.
 - One cause repeated many times is capped at 3 logs, which set aside another 20.
-- The excerpt builder was improved after reading some of these logs, but before any model was
-  scored on them.
+- For v0.1, the excerpt builder was improved after reading some of these logs, but before any
+  model was scored on them.
 
 ## Fine-tune a small model
 
@@ -188,7 +213,8 @@ ci-triage gh-comment --repo owner/name --run-id <id> --dry-run
 
 - The workflow uses `workflow_run`, so it never checks out or runs PR code.
 - Log text is untrusted: a PR can print anything. The prompt says so, and the
-  comment renderer escapes model output (no links, no @-mentions, no HTML).
+  comment renderer escapes model output (no links, no @-mentions, no HTML). File and
+  branch names from PRs are treated the same way.
 - `redact()` masks common token formats before a log reaches the model. It's a
   safety net, not a guarantee. GitHub already masks registered secrets as `***`.
 - Verdicts are suggestions. If you wire up auto-retry, cap it at one retry, and don't gate it
@@ -198,7 +224,8 @@ ci-triage gh-comment --repo owner/name --run-id <id> --dry-run
 
 A single log can't always separate flaky from real. Next steps, roughly in order:
 
-- [ ] Test history as a feature: has this test failed on `main` in the last N days?
+- [x] Test history and changed files. No accuracy gain so far; a longer history may help.
+- [ ] A fresh eval set that nobody has looked at.
 - [ ] Group failures by error signature across PRs to find the top flaky tests.
 - [ ] Auto-retry policy (one retry) behind a flag, once confidence is calibrated.
 - [ ] vLLM serving benchmark on a rented GPU: throughput and $ per 1k jobs.

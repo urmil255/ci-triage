@@ -4,8 +4,8 @@ One record per failed job:
     id, repo, run_id, attempt, job_id, job_name, workflow, head_sha, event, job_url,
     rerun_outcome   "success" | "failure" | null   (what happened when the same commit was rerun)
     label           "flaky" | "real" | "infra"
-    label_source    "rerun" (silver, from rerun outcome) | "rules" (regex guess) | "human"
-    split           "train" | "eval"   (by run, so one run never lands in both)
+    label_source    "rerun" (silver, from rerun outcome) | "rules" (regex guess) | "human" | "ai" (practice labels, never used for results)
+    split           "train" | "eval" | "repeat" | "dev"   (by run, so one run never lands in both)
     log_path        path relative to the dataset file, or an inline "log" field
 """
 
