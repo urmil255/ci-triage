@@ -16,6 +16,8 @@ from typing import Any, Optional
 
 from pydantic import ValidationError
 
+from .advice import check_advice
+from .context import Context, render_context
 from .prompts import build_messages
 from .result import TriageResult
 from .schema import TRIAGE_JSON_SCHEMA, Triage
@@ -154,8 +156,11 @@ class LLMClassifier:
                     raise
                 self._format_index += 1
 
-    def classify(self, excerpt: str, *, repo: str = "", job: str = "", step: str = "") -> TriageResult:
-        messages = build_messages(excerpt, repo=repo, job=job, step=step)
+    def classify(
+        self, excerpt: str, *, repo: str = "", job: str = "", step: str = "", context: Optional[Context] = None
+    ) -> TriageResult:
+        facts = render_context(context, excerpt)
+        messages = build_messages(excerpt, repo=repo, job=job, step=step, context=facts)
         start = time.perf_counter()
         raw, error, retry_reason = "", "", ""
         prompt_tokens: Optional[int] = None
@@ -193,7 +198,7 @@ class LLMClassifier:
                 ]
                 continue
             return TriageResult(
-                triage=triage,
+                triage=check_advice(triage, excerpt, context),
                 latency_ms=(time.perf_counter() - start) * 1000,
                 attempts=attempts,
                 raw=raw,

@@ -5,22 +5,22 @@
     "human"
   ],
   "valid_rate": 1.0,
-  "accuracy": 0.4957983193277311,
-  "macro_f1": 0.4092237920809349,
+  "accuracy": 0.5210084033613446,
+  "macro_f1": 0.45674194442667343,
   "per_class": {
     "flaky": {
-      "precision": 1.0,
-      "recall": 0.25806451612903225,
-      "f1": 0.41025641025641024,
+      "precision": 0.9230769230769231,
+      "recall": 0.3870967741935484,
+      "f1": 0.5454545454545454,
       "support": 31,
-      "predicted": 8
+      "predicted": 13
     },
     "real": {
-      "precision": 0.4423076923076923,
-      "recall": 1.0,
-      "f1": 0.6133333333333333,
+      "precision": 0.45454545454545453,
+      "recall": 0.9782608695652174,
+      "f1": 0.6206896551724138,
       "support": 46,
-      "predicted": 104
+      "predicted": 99
     },
     "infra": {
       "precision": 0.7142857142857143,
@@ -32,14 +32,14 @@
   },
   "confusion": {
     "flaky": {
-      "flaky": 8,
-      "real": 21,
+      "flaky": 12,
+      "real": 17,
       "infra": 2,
       "invalid": 0
     },
     "real": {
-      "flaky": 0,
-      "real": 46,
+      "flaky": 1,
+      "real": 45,
       "infra": 0,
       "invalid": 0
     },
@@ -52,15 +52,15 @@
   },
   "retry_decision": {
     "n": 55,
-    "accuracy": 0.36363636363636365,
-    "precision": 0.8571428571428571,
-    "recall": 0.26666666666666666,
+    "accuracy": 0.43636363636363634,
+    "precision": 0.8888888888888888,
+    "recall": 0.35555555555555557,
     "positives": 45
   },
   "latency_ms": {
     "p50": 1.0,
-    "p95": 2.1,
-    "mean": 1.06198347107438
+    "p95": 2.3,
+    "mean": 1.1264462809917357
   },
   "avg_prompt_tokens": null,
   "avg_completion_tokens": null,

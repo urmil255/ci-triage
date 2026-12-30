@@ -9,26 +9,26 @@
 |---|---|
 | Jobs evaluated | 121 |
 | Valid JSON verdicts | 100.0% |
-| 3-class accuracy (119 labeled) | 67.2% |
-| 3-class macro-F1 | 65.2% |
-| Retry decision accuracy (55 reruns) | 67.3% |
-| Retry precision (auto-reruns that would pass) | 93.5% |
-| Retry recall (passing reruns caught) | 64.4% |
-| Latency p50 / p95 | 11,750 ms / 17,388 ms |
-| Avg tokens in / out | 2,655 / 125 |
+| 3-class accuracy (119 labeled) | 84.0% |
+| 3-class macro-F1 | 82.6% |
+| Retry decision accuracy (55 reruns) | 72.7% |
+| Retry precision (auto-reruns that would pass) | 87.5% |
+| Retry recall (passing reruns caught) | 77.8% |
+| Latency p50 / p95 | 10,840 ms / 17,093 ms |
+| Avg tokens in / out | 3,111 / 132 |
 
 ## Per class
 
 | Class | Precision | Recall | F1 | Support |
 |---|---|---|---|---|
-| flaky | 58.3% | 45.2% | 50.9% | 31 |
-| real | 59.4% | 89.1% | 71.3% | 46 |
-| infra | 96.2% | 59.5% | 73.5% | 42 |
+| flaky | 86.4% | 61.3% | 71.7% | 31 |
+| real | 75.0% | 97.8% | 84.9% | 46 |
+| infra | 97.3% | 85.7% | 91.1% | 42 |
 
 ## Confusion matrix (rows = truth)
 
 | | flaky | real | infra | invalid |
 |---|---|---|---|---|
-| **flaky** | 14 | 16 | 1 | 0 |
-| **real** | 5 | 41 | 0 | 0 |
-| **infra** | 5 | 12 | 25 | 0 |
+| **flaky** | 19 | 11 | 1 | 0 |
+| **real** | 1 | 45 | 0 | 0 |
+| **infra** | 2 | 4 | 36 | 0 |

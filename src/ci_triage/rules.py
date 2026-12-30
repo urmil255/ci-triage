@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 import time
+from typing import Optional
 
+from .context import Context
 from .logs import find_failing_test, first_error_line
 from .result import TriageResult
 from .schema import Triage
@@ -94,7 +96,9 @@ class RulesClassifier:
     name = "regex rules"
     model_name = "regex rules"
 
-    def classify(self, excerpt: str, *, repo: str = "", job: str = "", step: str = "") -> TriageResult:
+    def classify(
+        self, excerpt: str, *, repo: str = "", job: str = "", step: str = "", context: Optional[Context] = None
+    ) -> TriageResult:
         start = time.perf_counter()
         triage = classify_text(excerpt)
         return TriageResult(triage=triage, latency_ms=(time.perf_counter() - start) * 1000)

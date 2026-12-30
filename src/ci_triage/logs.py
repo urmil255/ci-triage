@@ -66,6 +66,7 @@ _SECRET_PATTERNS = [
 ]
 
 _SEP = "\n...\n"
+_MAX_LINE = 500
 _TRUNCATED = "...[truncated]...\n"
 
 
@@ -76,6 +77,49 @@ class LogExcerpt:
     error_lines: list[str] = field(default_factory=list)
     total_lines: int = 0
     truncated: bool = False
+
+
+# What a build or test tool prints when it reports the failure itself.
+_VERDICT = re.compile(
+    r"^##\[error\](?!Process completed|Exception in thread)"
+    r"|<<<\s*(?:FAILURE|ERROR)!"
+    r"|^\[ERROR\]\s+(?:Failed to execute goal|COMPILATION ERROR|Run \d+:|/\S+:\[\d+)"
+    r"|^\[ERROR\]\s+\S*(?:Test|IT)\S*[.:]\S+"
+    r"|^FAILED \S+::|^E\s{2,}\S|--- FAIL:|\.{3,}\s*Failed\s*$"
+    r"|^test \S+ \.\.\. FAILED|^\s*(?:FAIL|TIMEOUT)\s+\[|panicked at"
+    r"|^(?:error|fatal)(?:\[[\w:]+\])?: |^Error: |^curl: |npm (?:ERR!|error)"
+)
+# A line logged by a running application. Tests that expect an error print many
+# of these and still pass.
+_APP_LOG = re.compile(r"^\W*\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}\S*\s+\[?(?:ERROR|WARN(?:ING)?|INFO|SEVERE)\b|^\s*Caused by:|^##\[error\]Exception in thread")
+
+
+def is_verdict_line(line: str) -> bool:
+    """The build or test tool itself reports the failure here."""
+    return bool(_VERDICT.search(line)) and is_error_line(line)
+
+
+def _weight(line: str) -> int:
+    if _VERDICT.search(line):
+        return 2
+    return 0 if _APP_LOG.search(line) else 1
+
+
+def _pick(anchors: list[int], lines: list[str], limit: int) -> list[int]:
+    """The most telling error lines: strongest first, and the first and last of each strength."""
+    if len(anchors) <= limit:
+        return anchors
+    chosen: list[int] = []
+    for weight in (2, 1, 0):
+        same = [i for i in anchors if _weight(lines[i]) == weight]
+        room = limit - len(chosen)
+        if len(same) > room:
+            head = min(5, room)
+            same = same[:head] + (same[-(room - head):] if room > head else [])
+        chosen += same
+        if len(chosen) >= limit:
+            break
+    return sorted(chosen)
 
 
 def is_error_line(line: str) -> bool:
@@ -129,21 +173,22 @@ def extract_failure(
         steps.append(current)
 
     anchors = [i for i, line in enumerate(lines) if is_error_line(line)]
-    if len(anchors) > max_anchors:
-        # Keep the first errors (often the root cause) and the last ones (the summary).
-        anchors = anchors[:5] + anchors[-(max_anchors - 5):]
+    anchors = _pick(anchors, lines, max_anchors)
 
     ranges = [(max(0, i - context), min(n, i + context + 1)) for i in anchors]
     if n:
         ranges.append((max(0, n - tail), n))
 
-    segments = []
+    segments, weights = [], []
     for start, end in _merge(ranges):
         body = [shown for shown in (_display(line) for line in lines[start:end]) if shown is not None]
         if body:
             segments.append("\n".join(body))
+            weights.append(max((_weight(lines[i]) for i in anchors if start <= i < end), default=1))
 
-    text, truncated = _fit(segments, max_chars)
+    segments, weights, cut = _cap(segments, weights, max_chars)
+    text, truncated = _fit(segments, max_chars, weights)
+    truncated = truncated or cut
     error_lines = _dedupe(lines[i].strip() for i in anchors if lines[i].strip())[-20:]
     return LogExcerpt(
         text=text,
@@ -160,6 +205,22 @@ def find_failing_test(text: str) -> str:
         if match:
             return match.group(1).strip()[:200]
     return ""
+
+
+_ALL_TESTS = [
+    re.compile(r"^FAILED\s+(\S+::\S+)", re.M),  # pytest summary
+    re.compile(r"--- FAIL:\s+(\S+)"),  # go test
+    re.compile(r"^\s*(\S+ > .+?) FAILED\s*$", re.M),  # gradle
+    re.compile(r"^\[ERROR\]\s+(\S+)\s+(?:--\s+)?Time elapsed.*?<<<\s*(?:FAILURE|ERROR)!", re.M),  # maven
+    re.compile(r"^test (\S+) \.\.\. FAILED", re.M),  # cargo test
+    re.compile(r"^\s*(?:FAIL|TIMEOUT)\s+\[[^\]]*\]\s+(?:\([^)]*\)\s+)?(\S+ \S+)\s*$", re.M),  # cargo nextest
+]
+
+
+def failing_tests(raw: str) -> list[str]:
+    """Every failing test named anywhere in a raw log, in order."""
+    text = "\n".join(clean_lines(drop_script_echo(raw)))
+    return _dedupe(match.group(1).strip()[:200] for pattern in _ALL_TESTS for match in pattern.finditer(text))
 
 
 def first_error_line(text: str) -> str:
@@ -219,20 +280,51 @@ def _merge(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return merged
 
 
+def _cap(segments: list[str], weights: list[int], max_chars: int) -> tuple[list[str], list[int], bool]:
+    """Shorten oversized windows when the excerpt is over budget.
+
+    Many failures close together merge into one window that can fill the whole
+    budget. Its start holds the first failure, so that part is kept.
+    """
+    if sum(map(len, segments)) + len(_SEP) * max(0, len(segments) - 1) <= max_chars:
+        return segments, weights, False
+    limit = max_chars * 2 // 5
+    out, out_weights, cut = [], [], False
+    for i, (segment, weight) in enumerate(zip(segments, weights)):
+        lines = [line if len(line) <= _MAX_LINE else line[:_MAX_LINE] + "…" for line in segment.split("\n")]
+        segment = "\n".join(lines)
+        if len(segment) > limit:
+            cut = True
+            head = segment[:limit].rsplit("\n", 1)[0]
+            if i == len(segments) - 1:  # the end of the log matters as well
+                out += [head, segment[-(max_chars // 4):].split("\n", 1)[-1]]
+                out_weights += [weight, 1]
+                continue
+            segment = head
+        out.append(segment)
+        out_weights.append(weight)
+    return out, out_weights, cut
+
+
 def _tail(text: str, k: int) -> str:
     return text[-k:] if k > 0 else ""
 
 
-def _fit(segments: list[str], max_chars: int) -> tuple[str, bool]:
-    """Keep the first window and the last windows; drop from the middle first."""
+def _fit(segments: list[str], max_chars: int, weights: list[int] | None = None) -> tuple[str, bool]:
+    """Drop the least telling windows first, from the front of the middle; the tail always stays."""
     segs = list(segments)
+    weights = list(weights or [1] * len(segs))
     truncated = False
 
     def size() -> int:
         return sum(map(len, segs)) + len(_SEP) * max(0, len(segs) - 1)
 
     while len(segs) > 2 and size() > max_chars:
-        segs.pop(1)
+        # The first window is often the root cause, so it goes only if others are stronger.
+        droppable = range(0 if weights[0] < max(weights) else 1, len(segs) - 1)
+        drop = min(droppable, key=lambda i: (weights[i], i))
+        segs.pop(drop)
+        weights.pop(drop)
         truncated = True
 
     text = _SEP.join(segs)

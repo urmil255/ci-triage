@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 from typing import Any, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -36,6 +37,7 @@ class GitHub:
         # host, so the token is not sent to the log storage URL.
         self.http = client or httpx.Client(base_url=API_URL, headers=headers, timeout=60.0, follow_redirects=True)
         self.pause = pause
+        self._default_branches: dict[str, str] = {}
 
     def _request(self, method: str, path: str, *, tries: int = 3, **kwargs: Any) -> httpx.Response:
         response = None
@@ -75,6 +77,9 @@ class GitHub:
     def get_run(self, repo: str, run_id: int | str) -> dict:
         return self._json("GET", f"/repos/{repo}/actions/runs/{run_id}")
 
+    def get_job(self, repo: str, job_id: int | str) -> dict:
+        return self._json("GET", f"/repos/{repo}/actions/jobs/{job_id}")
+
     def attempt_jobs(self, repo: str, run_id: int | str, attempt: int) -> list[dict]:
         # On runs with very many jobs GitHub times out (502 after ~10 s) building
         # a page of 100, every time, so don't retry that: ask for smaller pages.
@@ -109,6 +114,37 @@ class GitHub:
         if response.status_code >= 400:
             raise GitHubError(f"job log {job_id} -> {response.status_code}: {response.text[:300]}", response.status_code)
         return response.text
+
+    def default_branch(self, repo: str) -> str:
+        if repo not in self._default_branches:
+            self._default_branches[repo] = self._json("GET", f"/repos/{repo}").get("default_branch") or "main"
+        return self._default_branches[repo]
+
+    def pr_base(self, repo: str, run: dict) -> str:
+        """The branch a run's pull request targets, or "" if it can't be found."""
+        for pr in run.get("pull_requests") or []:
+            if (pr.get("base") or {}).get("ref"):
+                return pr["base"]["ref"]
+        owner = ((run.get("head_repository") or {}).get("owner") or {}).get("login")
+        if not owner or not run.get("head_branch"):
+            return ""
+        params = {"head": f"{owner}:{run['head_branch']}", "state": "all", "per_page": 1}
+        pulls = self._json("GET", f"/repos/{repo}/pulls", params=params)
+        return pulls[0]["base"]["ref"] if pulls else ""
+
+    def compare_files(self, repo: str, base: str, head: str) -> list[str]:
+        """Files changed on `head` since it left `base` (GitHub lists at most 300)."""
+        data = self._json("GET", f"/repos/{repo}/compare/{quote(base, safe='')}...{head}")
+        return [f["filename"] for f in data.get("files") or []]
+
+    def commit_files(self, repo: str, sha: str) -> list[str]:
+        return [f["filename"] for f in self._json("GET", f"/repos/{repo}/commits/{sha}").get("files") or []]
+
+    def failed_runs_before(self, repo: str, workflow_id: int | str, created_at: str, *, limit: int = 30) -> list[dict]:
+        """Failed runs of one workflow that started earlier, newest first."""
+        params = {"status": "failure", "created": f"<{created_at}", "per_page": limit}
+        path = f"/repos/{repo}/actions/workflows/{workflow_id}/runs"
+        return self._json("GET", path, params=params).get("workflow_runs", [])
 
     def prs_for_commit(self, repo: str, sha: str) -> list[int]:
         data = self._json("GET", f"/repos/{repo}/commits/{sha}/pulls")
