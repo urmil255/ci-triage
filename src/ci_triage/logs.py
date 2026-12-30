@@ -30,6 +30,17 @@ ERROR_PATTERN = re.compile(
     r"|\berror TS\d+"
     r"|exit code [1-9]\d*"
     r"|\bfatal:"
+    r"|\.{3,}\s*Failed\s*$"  # pre-commit / prek: "mypy.........Failed"
+)
+
+# Lines that can contain an error word without reporting a failure, such as the
+# passing test "test error::internal_error ... ok".
+_NOT_AN_ERROR = re.compile(
+    r"^\s*test .+ \.\.\. (?:ok|ignored)\b"  # cargo test
+    r"|^\s*(?:PASS|SKIP)\s+\["  # cargo nextest
+    r"|^\s*--- (?:PASS|SKIP):"  # go test
+    r"|::\S.*\s(?:PASSED|SKIPPED|XFAIL)\b"  # pytest -v
+    r"|^\s*(?:\d{4}-\d{2}-\d{2}[T ]\S+\s+)?(?:TRACE|DEBUG)\s"
 )
 
 _TEST_PATTERNS = [
@@ -65,6 +76,10 @@ class LogExcerpt:
     error_lines: list[str] = field(default_factory=list)
     total_lines: int = 0
     truncated: bool = False
+
+
+def is_error_line(line: str) -> bool:
+    return bool(ERROR_PATTERN.search(line)) and not _NOT_AN_ERROR.search(line)
 
 
 def clean_lines(raw: str) -> list[str]:
@@ -113,7 +128,7 @@ def extract_failure(
             current = match.group(1).strip()
         steps.append(current)
 
-    anchors = [i for i, line in enumerate(lines) if ERROR_PATTERN.search(line)]
+    anchors = [i for i, line in enumerate(lines) if is_error_line(line)]
     if len(anchors) > max_anchors:
         # Keep the first errors (often the root cause) and the last ones (the summary).
         anchors = anchors[:5] + anchors[-(max_anchors - 5):]
@@ -152,7 +167,7 @@ def first_error_line(text: str) -> str:
     generic = ""
     for line in text.splitlines():
         stripped = line.strip()
-        if not stripped or not ERROR_PATTERN.search(stripped):
+        if not stripped or not is_error_line(stripped):
             continue
         if _GENERIC_EXIT.search(stripped):
             generic = generic or stripped

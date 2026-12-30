@@ -1,18 +1,22 @@
 # ci-triage
 
 **Is this CI failure a flaky test, a broken CI environment, or a real bug?**
-ci-triage reads the failed job's log and answers in a few seconds, using a small
-open-weight model that runs on your own hardware. Logs and code never leave.
+ci-triage reads the failed job's log and answers in seconds (typically 12 s with the 4B model on
+a MacBook Air), using a small open-weight model that runs on your own hardware. Logs and code never leave.
 
 ```
-$ ci-triage triage examples/go_test_race.log
-Verdict:    flaky  (confidence 0.86)
-Key error:  WARNING: DATA RACE in (*Pool).markDone
-Test:       TestWorkerPool_DrainsQueue
-Summary:    A data race between markDone and Pending makes the drain count off by one.
-Next step:  Rerun to unblock, then guard Pool.done with a mutex or atomic.
+$ ci-triage triage examples/pytest_assertion.log
+Verdict:    real  (confidence 0.95)
+Key error:  assert 25.0 == 22.5
+Test:       test_cart_total_with_coupon
+Summary:    The test failed because the calculated cart total (25.0) does not match the expected value (22.5), indicating a logic error in the coupon application or total calculation.
+Next step:  Review the implementation of the `apply_coupon` method and `total` calculation to ensure the discount is applied correctly.
 ```
-<sub>Illustrative output. Run it yourself and paste your real one here.</sub>
+<sub>Real output from `qwen3.5:9b` on a synthetic example log.</sub>
+
+**Result so far:** on 119 labeled failures from five public repos, a local 9B model picks the
+right cause 72% of the time and a 4B model 67%, against 50% for a regex baseline.
+[Full results and limits](#results).
 
 ## The problem
 
@@ -28,7 +32,7 @@ simple: **retry automatically, or send it to the author?**
 - **Cost at CI volume.** A busy monorepo fails thousands of jobs a week. A local
   model costs nothing per call.
 - **The task is narrow.** Classifying a log excerpt doesn't need a frontier model.
-  A fine-tuned 4B model can be enough, and the eval below shows how close it gets.
+  The eval below shows how far 4B and 9B models get without any fine-tuning.
 
 ## How it works
 
@@ -89,13 +93,12 @@ the same commit, the result is a label:
 
 ```bash
 export GITHUB_TOKEN=$(gh auth token)       # any token works for public repos
-ci-triage collect apache/airflow --max-runs 150
-ci-triage collect home-assistant/core --max-runs 150 --unlabeled 50
+ci-triage collect rust-lang/cargo --max-runs 150 --max-pages 100 --unlabeled 50 --eval-pct 50
 ci-triage label data/dataset.jsonl         # hand-label the eval split (aim for 150+)
 ```
 
-Records are split 80/20 into train and eval **by workflow run**, so attempts of one
-run never land in both. Logs expire after 90 days, so collect from active repos.
+Records are split into train and eval **by workflow run**, so attempts of one run never
+land in both. The default is 80/20; the results below used `--eval-pct 50`. Logs expire after 90 days, so collect from active repos.
 Choose repos that use the stack you want to show (Python, Node, Go, Java).
 
 ## Evaluate
@@ -120,15 +123,47 @@ Each run writes `predictions.jsonl`, `metrics.json` and `report.md`. Two kinds o
 
 ### Results
 
-| Setup | Retry acc. | Retry precision | 3-class acc. | Valid JSON | p50 / p95 | $ / 1k jobs |
-|---|---|---|---|---|---|---|
-| regex baseline | | | | 100% | <1 ms | 0 |
-| qwen3.5:4b · Ollama · MacBook Air | | | | | | 0 |
-| qwen3.5:9b · Ollama · MacBook Air | | | | | | 0 |
-| qwen3.5-4B + LoRA · MLX | | | | | | 0 |
-| hosted model (optional) | | | | | | |
+Measured in December 2026 on a MacBook Air (M5, 16 GB) with Ollama 0.40.25, no fine-tuning.
 
-<sub>Fill this in from your `report.md` files. Report the dataset size and date next to it.</sub>
+| Setup | 3-class acc. | Macro-F1 | Retry acc. | Retry precision | Retry recall | Valid JSON | p50 / p95 |
+|---|---|---|---|---|---|---|---|
+| always "rerun" | – | – | **81.8%** | 81.8% | 100% | – | – |
+| regex baseline | 49.6% | 40.9% | 36.4% | 85.7% | 26.7% | 100% | 1 / 2 ms |
+| qwen3.5:4b | 67.2% | 65.2% | 67.3% | **93.5%** | 64.4% | 100% | 11.8 / 17.4 s |
+| qwen3.5:9b | **72.3%** | **66.3%** | 65.5% | 90.6% | 64.4% | 100% | 20.3 / 36.7 s* |
+
+<sub>3-class scores: 119 labeled failures. Retry scores: 55 failures that were rerun on the same commit.
+*The Mac was short on memory during the 9B run, so its latency is probably overstated.</sub>
+
+How many of each class were found (recall):
+
+| Class | Logs | Regex | 4B | 9B |
+|---|---|---|---|---|
+| real | 46 | 100% | 89.1% | 89.1% |
+| infra | 42 | 11.9% | 59.5% | 88.1% |
+| flaky | 31 | 25.8% | 45.2% | 25.8% |
+
+What this shows:
+
+- Both models clearly beat the regex baseline on finding the cause.
+- **9B is not proven better than 4B.** It leads by 6 logs out of 119, which could be chance
+  (sign test p = 0.31).
+- **Flaky is the weak spot.** 9B called 20 of 31 flaky failures "real".
+- **Neither model beats always rerunning on retry accuracy.** People mostly rerun jobs they
+  expect to pass, and 45 of the 55 did. The models' reruns are more often worth it, but they
+  miss about a third of the reruns that would have passed.
+- **The confidence value is not useful yet.** Most wrong answers came with 0.95.
+
+How the eval set was made:
+
+- Failures from quarkus (40), cargo (40), uv (21), airflow (9) and keycloak (9).
+- Labels were suggested by an AI assistant and approved by me for 105 of the 119 logs.
+  I labeled the other 14 myself. Rerun results were used as evidence where they existed.
+- 20 of the 159 logs reviewed were too unclear to label and are left out of the 3-class scores,
+  so real-world accuracy may be lower.
+- One cause repeated many times is capped at 3 logs, which set aside another 20.
+- The excerpt builder was improved after reading some of these logs, but before any model was
+  scored on them.
 
 ## Fine-tune a small model
 
@@ -156,8 +191,8 @@ ci-triage gh-comment --repo owner/name --run-id <id> --dry-run
   comment renderer escapes model output (no links, no @-mentions, no HTML).
 - `redact()` masks common token formats before a log reaches the model. It's a
   safety net, not a guarantee. GitHub already masks registered secrets as `***`.
-- Verdicts are suggestions. Wire auto-retry only on high-confidence `flaky` or `infra`
-  verdicts, and cap it at one retry.
+- Verdicts are suggestions. If you wire up auto-retry, cap it at one retry, and don't gate it
+  on the confidence value, which didn't separate right from wrong answers in the eval.
 
 ## Limits and roadmap
 
@@ -165,7 +200,7 @@ A single log can't always separate flaky from real. Next steps, roughly in order
 
 - [ ] Test history as a feature: has this test failed on `main` in the last N days?
 - [ ] Group failures by error signature across PRs to find the top flaky tests.
-- [ ] Auto-retry policy (one retry, confidence threshold) behind a flag.
+- [ ] Auto-retry policy (one retry) behind a flag, once confidence is calibrated.
 - [ ] vLLM serving benchmark on a rented GPU: throughput and $ per 1k jobs.
 - [ ] GitLab CI and Jenkins log adapters.
 

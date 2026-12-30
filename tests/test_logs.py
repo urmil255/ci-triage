@@ -1,4 +1,6 @@
-from ci_triage.logs import clean_lines, drop_script_echo, extract_failure, find_failing_test, first_error_line, redact
+import pytest
+
+from ci_triage.logs import clean_lines, drop_script_echo, extract_failure, find_failing_test, first_error_line, is_error_line, redact
 
 
 def gh_log(lines):
@@ -99,3 +101,42 @@ def test_script_echo_is_not_mistaken_for_an_error():
 def test_drop_script_echo_keeps_colour_outside_run_headers():
     raw = gh_log(["##[group]Fetching", "\x1b[36;1mERROR: real output\x1b[0m", "##[endgroup]"])
     assert drop_script_echo(raw) == raw
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "test error::internal_error ... ok",
+        "test bad_config::fatal: ... ignored",
+        "        PASS [   0.007s] (12/99) uv-auth tests::ERROR",
+        "--- PASS: TestERROR (0.00s)",
+        "tests/test_a.py::test_x[ValueError: bad] PASSED [ 10%]",
+        "2026-12-24T17:16:17.882767Z TRACE error: no such file",
+        "DEBUG fatal: probing optional path",
+    ],
+)
+def test_passing_and_debug_lines_are_not_errors(line):
+    assert not is_error_line(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Run mypy for providers..................................Failed",
+        "test error::internal_error ... FAILED",
+        "tests/test_a.py::test_x FAILED [ 10%]",
+        "##[error]Process completed with exit code 1.",
+        "[ERROR] /src/Debug.java:[3,36] cannot find symbol",
+    ],
+)
+def test_failures_are_errors(line):
+    assert is_error_line(line)
+
+
+def test_failed_hook_reaches_the_excerpt():
+    noise = [f"2026-12-24T17:16:17.{i:06d}Z TRACE Failed to read hook {i}: error: missing" for i in range(400)]
+    passed = [f"check {i}........Passed" for i in range(100)]
+    raw = "\n".join([*passed, "Run mypy.........Failed", "- hook id: mypy", *noise, "##[error]Process completed with exit code 1."])
+    excerpt = extract_failure(raw)
+    assert "Run mypy.........Failed" in excerpt.text
+    assert excerpt.error_lines[0] == "Run mypy.........Failed"
