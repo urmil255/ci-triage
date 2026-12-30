@@ -18,6 +18,13 @@ Next step:  Review the implementation of the `apply_coupon` method and `total` c
 right cause 84% of the time, up from 67% in the first version and against 52% for a regex baseline.
 [Full results and limits](#results).
 
+## See it on a pull request
+
+[![CI triage comment on a pull request: verdict "Real failure", the key error, and a next step that names src/ci_triage/metrics.py](docs/demo-comment.png)](https://github.com/urmil255/ci-triage/pull/1)
+
+<sub>A real comment from `qwen3.5:4b` on GitHub's free runner. The [demo pull request](https://github.com/urmil255/ci-triage/pull/1)
+has a bug on purpose; the bot names the file with the bug, not just the test that caught it.</sub>
+
 ## The problem
 
 Every engineering team reruns red builds by hand. Flaky tests get rerun until they
